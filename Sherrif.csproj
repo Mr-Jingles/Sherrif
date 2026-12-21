@@ -5,6 +5,30 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Trim-safe publish (Phase 5 verifies). PublishTrimmed + InvariantGlobalization are
+         safe to keep in the csproj (they only affect publish output, not the build or
+         project references). SelfContained + PublishSingleFile are passed at publish time
+         (dotnet publish -c Release -r linux-x64 with the self-contained and single-file
+         flags) so the Tester project can still reference this one. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Tester is its own project; keep it out of this compilation. -->
+    <Compile Remove="Tester\**" />
+    <EmbeddedResource Remove="Tester\**" />
+    <None Remove="Tester\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="sherrif.json">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 
 </Project>

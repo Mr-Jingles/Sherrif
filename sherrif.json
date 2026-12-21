@@ -1,0 +1,45 @@
+{
+  "pollIntervalMs": 250,
+  "watchPaths": [
+    "/usr/local/bin",
+    "/opt",
+    "/tmp"
+  ],
+  "quarantineDir": "/var/lib/sherrif/quarantine",
+  "cooldownSeconds": 60,
+  "dryRun": true,
+  "rules": [
+    {
+      "name": "shell-spawn-from-tmp",
+      "description": "A shell interpreter spawned by a process running out of /tmp is a classic dropper pattern.",
+      "severity": "Kill",
+      "conditions": [
+        {
+          "type": "Process",
+          "processName": "^(sh|bash|dash|zsh)$",
+          "parentProcess": ".*"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1,
+      "ignorePaths": [
+        "/usr/local/bin",
+        "/opt"
+      ]
+    },
+    {
+      "name": "outbound-from-quarantine",
+      "description": "A quarantined or /tmp-resident process opening an outbound connection.",
+      "severity": "NetBlock",
+      "conditions": [
+        {
+          "type": "Net",
+          "remotePort": "443,8080,8443"
+        }
+      ],
+      "window": "00:01:00",
+      "minMatches": 3,
+      "ignorePaths": []
+    }
+  ]
+}

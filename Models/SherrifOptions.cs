@@ -1,0 +1,150 @@
+using System.Text.Json.Serialization;
+
+namespace Sherrif.Models;
+
+/// <summary>Response the Sheriff takes when a rule fires.</summary>
+public enum Severity
+{
+    Alert,
+    Kill,
+    Quarantine,
+    NetBlock
+}
+
+/// <summary>Kind of event a condition matches against.</summary>
+public enum EventType
+{
+    Process,
+    File,
+    Net
+}
+
+/// <summary>
+/// A behavior rule: ALL conditions must match (AND), and at least
+/// <see cref="MinMatches"/> matching events must occur within <see cref="Window"/>.
+/// </summary>
+public sealed class BehaviorRule
+{
+    public string Name { get; set; } = string.Empty;
+
+    public string Description { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(JsonStringEnumConverter<Severity>))]
+    public Severity Severity { get; set; } = Severity.Alert;
+
+    /// <summary>ALL conditions must match (AND).</summary>
+    public List<Condition> Conditions { get; set; } = new();
+
+    /// <summary>Correlation window for <see cref="MinMatches"/>.</summary>
+    public TimeSpan Window { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Number of matching events required within <see cref="Window"/>.</summary>
+    public int MinMatches { get; set; } = 1;
+
+    /// <summary>Allowlist: events whose path matches any of these are ignored by this rule.</summary>
+    public List<string> IgnorePaths { get; set; } = new();
+}
+
+/// <summary>
+/// One selector inside a rule. Only the fields relevant to <see cref="Type"/> are used;
+/// unset fields match anything. String fields are regexes (anchored matching).
+/// </summary>
+public sealed class Condition
+{
+    [JsonConverter(typeof(JsonStringEnumConverter<EventType>))]
+    public EventType Type { get; set; }
+
+    /// <summary>Regex matched against the process name (comm).</summary>
+    public string? ProcessName { get; set; }
+
+    /// <summary>Regex matched against the process path or file path.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>Regex matched against the parent process name.</summary>
+    public string? ParentProcess { get; set; }
+
+    /// <summary>Exact uid the event must have.</summary>
+    public int? Uid { get; set; }
+
+    /// <summary>Comma-separated remote ports, e.g. "443,8080".</summary>
+    public string? RemotePort { get; set; }
+
+    /// <summary>Regex/CIDR matched against the remote address.</summary>
+    public string? RemoteIp { get; set; }
+}
+
+/// <summary>
+/// Sherrif configuration. Deserialized with the source-generated
+/// <see cref="SherrifJsonContext"/> (trim-safe) instead of reflection-based binding.
+/// </summary>
+public sealed class SherrifOptions
+{
+    /// <summary>Poll interval for /proc-based sources, in milliseconds.</summary>
+    public int PollIntervalMs { get; set; } = 250;
+
+    /// <summary>Paths watched by the file monitor (inotify).</summary>
+    public List<string> WatchPaths { get; set; } = new();
+
+    /// <summary>Where quarantined files are moved.</summary>
+    public string QuarantineDir { get; set; } = "/var/lib/sherrif/quarantine";
+
+    /// <summary>Per-rule + per-target cooldown so one bad process cannot spam responses.</summary>
+    public int CooldownSeconds { get; set; } = 60;
+
+    /// <summary>When true, alerts are logged but no response actions are taken.</summary>
+    public bool DryRun { get; set; }
+
+    public List<BehaviorRule> Rules { get; set; } = new();
+
+    /// <summary>Rejects configurations that would misbehave at runtime. Throws <see cref="InvalidOperationException"/>.</summary>
+    public void Validate()
+    {
+        if (PollIntervalMs <= 0)
+        {
+            throw new InvalidOperationException("pollIntervalMs must be > 0.");
+        }
+
+        if (CooldownSeconds < 0)
+        {
+            throw new InvalidOperationException("cooldownSeconds must be >= 0.");
+        }
+
+        if (string.IsNullOrWhiteSpace(QuarantineDir))
+        {
+            throw new InvalidOperationException("quarantineDir must not be empty.");
+        }
+
+        foreach (var rule in Rules)
+        {
+            if (string.IsNullOrWhiteSpace(rule.Name))
+            {
+                throw new InvalidOperationException("Every rule needs a name.");
+            }
+
+            if (rule.Conditions is { Count: 0 })
+            {
+                throw new InvalidOperationException($"Rule '{rule.Name}' needs at least one condition.");
+            }
+
+            if (rule.MinMatches < 1)
+            {
+                throw new InvalidOperationException($"Rule '{rule.Name}' minMatches must be >= 1.");
+            }
+
+            if (rule.Window <= TimeSpan.Zero)
+            {
+                throw new InvalidOperationException($"Rule '{rule.Name}' window must be > 0.");
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Source-generated JSON serializer context. Using this (instead of reflection-based
+/// configuration binding) is what makes deserialization survive .NET trimming.
+/// </summary>
+[JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(SherrifOptions))]
+public partial class SherrifJsonContext : JsonSerializerContext
+{
+}
