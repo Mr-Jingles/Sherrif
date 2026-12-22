@@ -7,6 +7,7 @@ public abstract record SherrifEvent;
 public sealed record ProcessEvent(
     int Pid,
     int Ppid,
+    string ParentName,
     string Name,
     string Path,
     string Cwd,

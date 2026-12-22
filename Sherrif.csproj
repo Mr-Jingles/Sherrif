@@ -5,6 +5,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Required by [LibraryImport] in LinuxSyscalls.cs (source-generated P/Invoke). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Trim-safe publish (Phase 5 verifies). PublishTrimmed + InvariantGlobalization are
          safe to keep in the csproj (they only affect publish output, not the build or
          project references). SelfContained + PublishSingleFile are passed at publish time

@@ -1,84 +1,162 @@
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Sherrif.Models;
 
-namespace Sherrif.Services
+namespace Sherrif.Services;
+
+/// <summary>
+/// Orchestrator (Jailer's HostService pattern): wires the event sources, the
+/// behavior engine, and the response service manually — no DI graph beyond
+/// the options wrapper — then starts/stops them with a 5 s graceful shutdown
+/// budget.
+///
+/// Pipeline: <c>IEventSource.EventEmitted → BehaviorEngine.Process → Alert →
+/// IResponseService</c> — exactly like Jailer's
+/// <c>LogMonitorService.ViolationDetected → HostService.JailIpAsync → IptablesService</c>.
+/// </summary>
+public sealed class HostService : IHostedService, IDisposable
 {
-    public class HostService : IHostedService, IDisposable
+    private readonly ILogger _logger = Log.ForContext<HostService>();
+    private readonly SherrifOptions _options;
+    private readonly List<IEventSource> _sources = new();
+    private readonly BehaviorEngine _engine;
+    private readonly IResponseService _response;
+    private CancellationTokenSource? _cts;
+    private Task? _startTask;
+
+    /// <summary>
+    /// Production constructor: wires the real sources + response service.
+    /// <paramref name="sources"/> and <paramref name="response"/> are optional
+    /// test seams so the Tester can drive the real engine with scripted events
+    /// and a recording killer; production callers pass neither.
+    /// </summary>
+    public HostService(
+        IOptions<SherrifOptions> options,
+        IEnumerable<IEventSource>? sources = null,
+        IResponseService? response = null)
     {
-        private readonly ILogger _logger;
-        private readonly SherrifOptions _options;
-        private CancellationTokenSource? _cts;
-        private Task? _backgroundTask;
+        _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
 
-        public HostService(Microsoft.Extensions.Options.IOptions<SherrifOptions> options)
+        // Manual wiring (Jailer pattern): every type reachable from this
+        // constructor stays alive under trimming.
+        _engine = new BehaviorEngine(_options);
+        _response = response ?? new ResponseService(new LinuxProcessKiller(), _options);
+
+        if (sources is not null)
         {
-            _logger = Log.ForContext<HostService>();
-            _options = options.Value;
+            _sources.AddRange(sources);
+        }
+        else
+        {
+            _sources.Add(new ProcessMonitorService(_options));
+            // Phase 3: _sources.Add(new FileWatchService(_options));
+            // Phase 4: _sources.Add(new NetworkMonitorService(_options));
         }
 
-        public Task StartAsync(CancellationToken cancellationToken)
+        foreach (var source in _sources)
         {
-            _logger.Information("Starting up...");
+            source.EventEmitted += OnEventEmitted;
+        }
+    }
 
-            _cts = new CancellationTokenSource();
-
-            // Start the background loop in a separate task so we don't block startup
-            _backgroundTask = RunMainLoopAsync(_cts.Token);
-            _logger.Information("Finished Start up");
-            return Task.CompletedTask;
+    private void OnEventEmitted(SherrifEvent evt)
+    {
+        var alerts = _engine.Process(evt);
+        if (alerts.Count == 0)
+        {
+            return;
         }
 
-        private async Task RunMainLoopAsync(CancellationToken ct)
+        // Dispatch detached: the subscriber runs on the source's poll loop and
+        // must not block it (same reasoning as Jailer's ViolationDetected).
+        _ = Task.Run(async () =>
         {
-            // Phase 1: skeleton loop. Event sources (process, file, network) are
-            // wired in later phases; for now this just proves the timer + shutdown
-            // machinery works.
-            using var pollTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(_options.PollIntervalMs));
-
-            try
+            foreach (var alert in alerts)
             {
-                while (await pollTimer.WaitForNextTickAsync(ct))
-                {
-                    // TODO(Phase 2): poll /proc for new processes.
-                    // TODO(Phase 3): inotify file events.
-                    // TODO(Phase 4): /proc/net socket polling.
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                _logger.Debug("Main loop cancelled.");
-            }
-        }
-
-        public async Task StopAsync(CancellationToken cancellationToken)
-        {
-            _logger.Information("Stopping service...");
-
-            if (_cts != null)
-            {
-                _cts.Cancel();
                 try
                 {
-                    // Wait for the background task to complete gracefully
-                    if (_backgroundTask != null)
+                    await _response.AlertAsync(alert).ConfigureAwait(false);
+
+                    switch (alert.Severity)
                     {
-                        await Task.WhenAny(_backgroundTask, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken));
+                        case Severity.Kill:
+                            int? killPid = evt switch
+                            {
+                                ProcessEvent p => p.Pid,
+                                NetEvent n when n.Pid.HasValue => n.Pid.Value,
+                                _ => null
+                            };
+
+                            if (killPid is { } pid)
+                            {
+                                await _response.KillAsync(pid).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                _logger.Warning("Rule {0} fired with severity Kill but the event carries no pid.", alert.RuleName);
+                            }
+                            break;
+
+                        case Severity.Alert:
+                            break; // alert already logged
+
+                        default:
+                            // Quarantine (Phase 3) / NetBlock (Phase 4) dispatch
+                            // lands together with those actions.
+                            _logger.Warning("No response action implemented yet for severity {0}.", alert.Severity);
+                            break;
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.Error("Error during graceful shutdown. {0}", ex);
-                }
-                finally
-                {
-                    _cts.Dispose();
+                    _logger.Error("Response dispatch for rule {0} failed: {1}", alert.RuleName, ex.Message);
                 }
             }
+        });
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _logger.Information("Starting up...");
+
+        _cts = new CancellationTokenSource();
+
+        // Start every source in a separate task so we don't block startup.
+        _startTask = Task.WhenAll(_sources.Select(s => s.StartAsync(_cts.Token)));
+        _logger.Information("Finished Start up");
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _logger.Information("Stopping service...");
+
+        if (_cts is null)
+        {
+            return;
         }
 
-        public void Dispose()
+        _cts.Cancel();
+        try
         {
-            _cts?.Dispose();
+            if (_startTask is not null)
+            {
+                var stopping = Task.WhenAll(_sources.Select(s => s.StopAsync(CancellationToken.None)));
+                await Task.WhenAny(stopping, Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None));
+            }
         }
+        catch (Exception ex)
+        {
+            _logger.Error("Error during graceful shutdown. {0}", ex.Message);
+        }
+        finally
+        {
+            _cts.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Dispose();
     }
 }

@@ -1,0 +1,298 @@
+using System.Text.RegularExpressions;
+using Sherrif.Models;
+
+namespace Sherrif.Services;
+
+/// <summary>
+/// Pure rule matching + correlation. No I/O, no reflection — feed it events,
+/// get back alerts. Direct analogue of Jailer's Fail2BanFilter: Sherrif's
+/// "behavior" brain.
+///
+/// Per-rule semantics:
+///  * An event "satisfies" a condition when the condition's Type matches the
+///    event kind and every set field of the condition matches the event.
+///  * Satisfying events accumulate in a sliding window of <c>rule.Window</c>.
+///  * The rule fires when EVERY condition has been satisfied by at least one
+///    event in the window AND the window holds at least <c>rule.MinMatches</c>
+///    events (multi-condition rules correlate across events, e.g. a process
+///    from /tmp plus a network event in the same burst).
+///  * Firing is throttled by a per-rule + per-target cooldown
+///    (<c>options.CooldownSeconds</c>) so one bad process cannot spam responses.
+///  * Events whose path matches any of the rule's <c>IgnorePaths</c> are
+///    invisible to the rule (allowlist).
+/// </summary>
+public sealed class BehaviorEngine
+{
+    private readonly SherrifOptions _options;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, RuleState> _states = new(StringComparer.Ordinal);
+
+    public BehaviorEngine(SherrifOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+
+        foreach (var rule in options.Rules)
+        {
+            if (_states.ContainsKey(rule.Name))
+            {
+                throw new InvalidOperationException($"Duplicate rule name '{rule.Name}'.");
+            }
+
+            _states[rule.Name] = new RuleState(rule);
+        }
+    }
+
+    /// <summary>Feed an event; returns the alerts fired (usually 0 or 1).</summary>
+    public IReadOnlyList<Alert> Process(SherrifEvent evt, DateTime? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(evt);
+
+        var now = nowUtc ?? DateTime.UtcNow;
+        var fired = new List<Alert>();
+
+        lock (_gate)
+        {
+            foreach (var state in _states.Values)
+            {
+                if (state.TryProcess(evt, now, _options.CooldownSeconds, out var alert))
+                {
+                    fired.Add(alert!);
+                }
+            }
+        }
+
+        return fired;
+    }
+}
+
+/// <summary>
+/// A condition with its regexes compiled once at construction (case-insensitive).
+/// Same "translate then compile" approach Jailer uses in Fail2BanFilter, minus
+/// the fail2ban variable syntax. Unset fields match anything.
+/// </summary>
+internal sealed class CompiledCondition
+{
+    private readonly EventType _type;
+    private readonly Regex? _processName;
+    private readonly Regex? _path;
+    private readonly Regex? _parentProcess;
+    private readonly int? _uid;
+    private readonly HashSet<int> _remotePorts = new();
+    private readonly Regex? _remoteIp;
+
+    public CompiledCondition(Condition condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+
+        _type = condition.Type;
+        _processName = Compile(condition.ProcessName);
+        _path = Compile(condition.Path);
+        _parentProcess = Compile(condition.ParentProcess);
+        _uid = condition.Uid;
+        _remoteIp = Compile(condition.RemoteIp);
+
+        if (condition.RemotePort is { Length: > 0 } ports)
+        {
+            foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(part, out var port) || port is < 1 or > 65535)
+                {
+                    throw new InvalidOperationException(
+                        $"Invalid remote port '{part}' (expected a comma-separated list of 1-65535).");
+                }
+
+                _remotePorts.Add(port);
+            }
+        }
+    }
+
+    private static Regex? Compile(string? pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            return null; // unset field matches anything
+        }
+
+        return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    }
+
+    /// <summary>True when this condition is satisfied by the event.</summary>
+    public bool Matches(SherrifEvent evt)
+    {
+        switch (evt)
+        {
+            case ProcessEvent p when _type == EventType.Process:
+                if (_processName is not null && !_processName.IsMatch(p.Name)) return false;
+                if (_path is not null && !_path.IsMatch(p.Path)) return false;
+                if (_parentProcess is not null && !_parentProcess.IsMatch(p.ParentName)) return false;
+                if (_uid.HasValue && p.Uid != _uid.Value) return false;
+                return true;
+
+            case FileEvent f when _type == EventType.File:
+                if (_path is not null && !_path.IsMatch(f.Path)) return false;
+                if (_uid.HasValue && f.Uid != _uid) return false;
+                return true;
+
+            case NetEvent n when _type == EventType.Net:
+                if (_remotePorts.Count > 0 && !_remotePorts.Contains(n.RemotePort)) return false;
+                if (_remoteIp is not null && !_remoteIp.IsMatch(n.RemoteAddr)) return false;
+                return true;
+
+            default:
+                return false; // condition type and event kind differ
+        }
+    }
+}
+
+/// <summary>
+/// Mutable per-rule matching state: the sliding window of satisfied events and
+/// the per-target cooldown table. Not thread-safe on its own — all access is
+/// guarded by the engine's gate.
+/// </summary>
+internal sealed class RuleState
+{
+    private readonly BehaviorRule _rule;
+    private readonly List<CompiledCondition> _conditions;
+    private readonly long _fullMask;
+    private readonly Queue<(DateTime Ts, long SatisfiedMask)> _window = new();
+    private readonly Dictionary<string, DateTime> _cooldownUntil = new(StringComparer.Ordinal);
+
+    public RuleState(BehaviorRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+
+        if (rule.Conditions.Count > 62)
+        {
+            throw new InvalidOperationException($"Rule '{rule.Name}' has too many conditions (max 62).");
+        }
+
+        _rule = rule;
+        _conditions = rule.Conditions.Select(c => new CompiledCondition(c)).ToList();
+        _fullMask = (1L << _conditions.Count) - 1;
+    }
+
+    /// <summary>
+    /// Advances the rule with one event. Returns true (and sets <paramref name="alert"/>)
+    /// when the rule fired and is not on cooldown for the event's target.
+    /// </summary>
+    public bool TryProcess(SherrifEvent evt, DateTime now, int cooldownSeconds, out Alert? alert)
+    {
+        alert = null;
+
+        // Allowlist first: an ignored path is invisible to this rule.
+        if (IsIgnored(evt))
+        {
+            return false;
+        }
+
+        var satisfied = 0L;
+        for (var i = 0; i < _conditions.Count; i++)
+        {
+            if (_conditions[i].Matches(evt))
+            {
+                satisfied |= 1L << i;
+            }
+        }
+
+        if (satisfied == 0L)
+        {
+            return false; // event is irrelevant to this rule; do not touch the window
+        }
+
+        _window.Enqueue((now, satisfied));
+
+        // Slide the window: drop entries older than rule.Window.
+        var cutoff = now - _rule.Window;
+        while (_window.Count > 0 && _window.Peek().Ts < cutoff)
+        {
+            _window.Dequeue();
+        }
+
+        var union = 0L;
+        foreach (var entry in _window)
+        {
+            union |= entry.SatisfiedMask;
+        }
+
+        if (union != _fullMask || _window.Count < _rule.MinMatches)
+        {
+            return false;
+        }
+
+        var target = TargetFor(evt);
+        if (cooldownSeconds > 0 &&
+            _cooldownUntil.TryGetValue(target, out var until) &&
+            now < until)
+        {
+            return false; // on cooldown for this target
+        }
+
+        if (cooldownSeconds > 0)
+        {
+            _cooldownUntil[target] = now + TimeSpan.FromSeconds(cooldownSeconds);
+        }
+
+        alert = new Alert(
+            _rule.Name,
+            _rule.Severity,
+            _rule.Description,
+            now,
+            DetailFor(evt));
+
+        // Reset the window so the same evidence cannot re-fire immediately;
+        // the cooldown table is what suppresses repeats for the same target.
+        _window.Clear();
+
+        return true;
+    }
+
+    private bool IsIgnored(SherrifEvent evt)
+    {
+        var path = evt switch
+        {
+            ProcessEvent p => p.Path,
+            FileEvent f => f.Path,
+            _ => string.Empty
+        };
+
+        if (path.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var ignore in _rule.IgnorePaths)
+        {
+            if (string.IsNullOrEmpty(ignore))
+            {
+                continue;
+            }
+
+            // Allowlist entries are anchored prefixes ("/usr/local/bin" covers
+            // everything under it) or regexes when they use regex syntax.
+            if (path.StartsWith(ignore, StringComparison.Ordinal) ||
+                (ignore.Contains('|') || ignore.Contains('(') || Regex.IsMatch(path, ignore)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The cooldown key for the event: the thing a response would act on.</summary>
+    private static string TargetFor(SherrifEvent evt) => evt switch
+    {
+        ProcessEvent p => $"pid:{p.Pid}",
+        NetEvent n => n.Pid is { } pid ? $"pid:{pid}" : $"net:{n.RemoteAddr}:{n.RemotePort}",
+        FileEvent f => $"path:{f.Path}",
+        _ => "unknown"
+    };
+
+    private static string DetailFor(SherrifEvent evt) => evt switch
+    {
+        ProcessEvent p => $"pid={p.Pid} name={p.Name} path={p.Path} uid={p.Uid} args=[{p.Args}]",
+        FileEvent f => $"path={f.Path} mask={f.Mask} pid={f.Pid?.ToString() ?? "?"} uid={f.Uid?.ToString() ?? "?"}",
+        NetEvent n => $"pid={n.Pid?.ToString() ?? "?"} {n.LocalAddr} -> {n.RemoteAddr}:{n.RemotePort} ({n.State})",
+        _ => evt.ToString() ?? string.Empty
+    };
+}
