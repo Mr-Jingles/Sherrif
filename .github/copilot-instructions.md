@@ -1,0 +1,74 @@
+# Sherrif — Copilot Instructions
+
+## What this project is
+
+A small, single-binary .NET 10 behavior-based anti-malware service for Linux: it watches what processes *do* — where they run from, what they spawn, what they touch on disk, where they connect to — and correlates those behaviors against rules you define. When a rule fires it takes a response: kill the process, quarantine the file, or (planned) block the network. One trimmed, self-contained binary that runs as a systemd service on Linux and depends on nothing but `libc` (for `kill(2)` and `inotify`) and, for the quarantine action, `mv`/`chmod`. No eBPF toolchain, no agent framework, no signature database, no configuration sprawl — keep it that way.
+
+## Architecture
+
+- **Rules** are defined in a single JSON file (`sherrif.json`) next to the executable: each rule has `name`, `description`, `severity` (`Alert` | `Kill` | `Quarantine` | `NetBlock`), `conditions` (a list — **all** must be satisfied, AND), `window` (a .NET `TimeSpan` correlation window), `minMatches` (minimum satisfying events in the window), and `ignorePaths` (an allowlist of paths invisible to the rule).
+- **Program.cs** loads `sherrif.json` from `AppContext.BaseDirectory` using a source-generated JSON serializer (`SherrifJsonContext`) — reflection-based configuration binding is deliberately avoided because the trimmer silently breaks it.
+- **Event sources** implement `IEventSource` (`StartAsync`/`StopAsync` + an `EventEmitted` event) and are dependency-free:
+  - `ProcessMonitorService` polls `/proc` every `pollIntervalMs` (default 250 ms) and emits a `ProcessEvent` for each newly observed PID (name, path, parent, uid, args), tracking the process tree in memory for correlation.
+  - `FileWatchService` uses `inotify` (libc P/Invoke via `LinuxSyscalls`) on the configured `watchPaths` and emits a `FileEvent` for CREATE/MODIFY/ATTRIB/MOVED_TO; on `IN_Q_OVERFLOW` it re-scans the watched dirs (the same "safety net" philosophy as Jailer's periodic log re-check).
+  - `NetworkMonitorService` (Phase 4, not yet implemented) will emit `NetEvent`s from `/proc/net/tcp{,6}` with inode→pid mapping.
+- **BehaviorEngine** (`Services/BehaviorEngine.cs`) is the "behavior" brain: a pure, synchronous, reflection-free class — the direct analogue of Jailer's `Fail2BanFilter`. An event *satisfies* a condition when the condition's `Type` matches the event kind and every set field of the condition matches the event (unset fields match anything). Satisfying events accumulate in a **per-target sliding window** of `rule.Window`; the rule fires when *every* condition has been satisfied by at least one event in the window **and** the window holds at least `minMatches` events. The window is keyed per target (pid / path / remote endpoint) on purpose: a multi-condition rule must correlate events from the *same* target, not mix a `/tmp` process from one pid with a network event from another. Firing is throttled by a per-rule + per-target cooldown (`cooldownSeconds`).
+- **HostService** wires its collaborators manually in the constructor (`BehaviorEngine`, `ResponseService` with `LinuxProcessKiller` + `ProcessCommandRunner`, plus the event sources) and starts/stops them with a 5 s graceful shutdown budget. It is the orchestrator, exactly like Jailer's `HostService`.
+- On a rule firing, `HostService.OnEventEmitted` dispatches **detached** (`Task.Run`) so the response never blocks the source's poll loop (same reasoning as Jailer's `ViolationDetected`). It calls `IResponseService.AlertAsync` (always) and then the severity-specific action: `Kill` → `KillAsync(pid)`, `Quarantine` → `QuarantineAsync(path)`, `Alert` → nothing further, `NetBlock` → not yet implemented (logs a warning).
+- **ResponseService** takes `IProcessKiller` (Kill) and `ICommandRunner` (Quarantine) in its constructor — the same shape as Jailer's `IptablesService` — so the `Tester` can inject fakes and record what would have been executed. Every method is dry-run aware: with `dryRun: true` the action is logged instead of executed.
+
+## Hard constraints — do not change without explicit request
+
+- **No dependency injection** other than to bootstrap between `Program.cs` and `HostService.cs`. Wire services manually; don't introduce DI containers or constructor-injected service graphs beyond that one hop.
+- **Zero new packages.** The only external package reference is `Microsoft.Extensions.Hosting` (which brings `Options` and `Logging.Abstractions`). No new dependencies, no plugin systems, no web UI or remote management. It is deliberately just the behavior loop.
+- **No reflection.** Keep JSON deserialization on the source-generated `SherrifJsonContext`; avoid `Type.GetType`, dynamic proxies, `Activator.CreateInstance` on open generics, and any API that relies on reflection over types the trimmer can't see.
+- **libc-only native surface.** P/Invoke goes through `LinuxSyscalls` using the source-generated `[LibraryImport]` attribute (trim-safe, AOT-safe). The only native dependencies are `libc` (always present) and, for quarantine, `mv`/`chmod`. No bundled native libraries.
+- **Per-target correlation.** The `BehaviorEngine` window and cooldown are keyed per target. Do not "simplify" this into a single shared window — that would let a multi-condition rule fire by mixing events from unrelated processes (a real bug the Tester guards against).
+
+## Already implemented (no work needed here)
+
+- **Kill** response: `LinuxProcessKiller` sends SIGTERM, waits a 2 s grace period, then escalates to SIGKILL. `ResponseService.KillAsync` logs a failure both when the killer returns `false` (its contract) and when it throws.
+- **Quarantine** response: `ResponseService.QuarantineAsync` moves the file under `quarantineDir/<timestamp>/` (timestamped subdir so repeated quarantines never collide) and `chmod 000`s it, preserving evidence.
+- **Dry-run** mode: every response action is dry-run aware; the shipped `sherrif.json` has `dryRun: true`.
+- **Per-target window + cooldown** in `BehaviorEngine` (see the hard constraint above).
+
+## Not yet implemented (open for work)
+
+- **Phase 4 — Network + NetBlock.** `NetworkMonitorService` (poll `/proc/net/tcp{,6}`, map socket inode → PID via `/proc/*/fd`, emit `NetEvent`) and the `NetBlock` response action (copy Jailer's `IptablesService` verbatim, `iptables -I INPUT/OUTPUT`). `HostService` has a commented-out `_sources.Add(new NetworkMonitorService(_options))` line and a `default:` severity branch that logs "No response action implemented yet". Until this lands, `Net` conditions and `NetBlock` severity are not active.
+- **Phase 5 — Hardening.** The `deploy/sherrif.service` systemd unit (with `CAP_KILL` / `CAP_NET_ADMIN` ambient capabilities and Jailer-style hardening), trimming verification (`dotnet publish` + a `strings` check for no leftover reflection), and the JSONL alert sink (`ResponseService.AlertAsync` has a `TODO(Phase 5)` to append a JSON line to `/var/log/sherrif/alerts.jsonl`).
+
+## Conventions
+
+- The logging types (`Log`, `Logger`, `ILogger`) are the project's **own minimal logger** in `Logger.cs` (namespace `Sherrif`) — it is *not* NLog and there is no logging package reference. Levels are `Debug` / `Information` / `Warning` / `Error`; `Error` writes to stderr, the rest to stdout.
+- Log output uses the `<ComponentName>: message` prefix style (e.g. `<HostService>:`, `<ResponseService>:`), produced by the logger's context. Follow it for new components.
+- The logger takes a format string with **numbered tokens** — `{0}`, `{1}`, `{2}`, … — one per parameter passed, in order (i.e. `string.Format` style). Do not use named placeholders, arbitrary placeholder strings, or C# string interpolation (`$"..."`) to build log messages; pass the values as separate arguments instead.
+- Child loggers are instantiated **per class** via the project's `Log.ForContext<T>()` — declare a field and assign it (e.g. `private readonly ILogger _logger = Log.ForContext<HostService>();`). Do not inject `ILogger` through DI or share one global logger instance across classes — each class gets its own contextual child logger.
+- Tests can redirect all log output by setting the static **`Log.DefaultSink`** (`Action<string>`) to capture lines instead of writing to the console; `Tester/Program.cs` uses this both for quiet runs and to assert on logged messages (via the `LastLogContains(fragment)` helper).
+- **Trim safety matters.** The publish pipeline trims aggressively (`PublishTrimmed` + `InvariantGlobalization` are set in `Sherrif.csproj`); keep JSON deserialization on the source-generated `SherrifJsonContext` and avoid reflection-based APIs (the code comments call this out — respect them).
+- External process execution goes through the **`ICommandRunner`** abstraction (`ProcessCommandRunner` is the real implementation) so tests can substitute a fake runner. New shell-outs should go through it, not raw `Process`.
+- Process killing goes through the **`IProcessKiller`** abstraction (`LinuxProcessKiller` is the real implementation) so tests can substitute a recording killer. The killer reports failure by **returning `false`** (its contract), not by throwing — handle both the `false` return and exceptions.
+- Event sources are started manually by `HostService` (via `StartAsync`), not registered as `IHostedService`s — do **not** also register them as hosted services, or they would start twice.
+- Keep the binary self-contained: the only external package reference is `Microsoft.Extensions.Hosting`. No new dependencies, no plugin systems, no web UI or remote management.
+
+## Build & test
+
+```bash
+# Run locally (any OS)
+dotnet run --project Sherrif.csproj
+
+# Publish trimmed single-file Linux x64 binary
+dotnet publish Sherrif.csproj -c Release -r linux-x64 \
+    --self-contained true /p:PublishSingleFile=true /p:PublishTrimmed=true
+
+# Self-contained test harness (no external test framework) — must print "ALL TESTS PASSED"
+dotnet run --project Tester
+```
+
+The `Tester/` project is the only test setup (it references `Sherrif.csproj` directly); add new checks there rather than introducing a test framework. Follow its existing structure:
+
+- Labeled sections (`Part A`, `Part B`, …) with a header comment describing what each covers; append new parts at the end.
+- Assertions go through the local `Check(name, bool)` helper, which prints `PASS`/`FAIL  <name>` and counts failures.
+- The final line must be exactly `ALL TESTS PASSED` (or `N TEST(S) FAILED`), and the process exit code is the failure count — keep both.
+- Use the static test seams instead of long real-time waits where possible: `Log.DefaultSink` to capture/assert log lines, and the `HostService` constructor's optional `sources`/`response` parameters to drive the real engine with a scripted `IEventSource` and a recording `IProcessKiller`/`ICommandRunner`.
+- The `BehaviorEngine` is the only stateful piece under test; give each scenario a **fresh engine** so window/cooldown state never leaks between checks.
+- Scratch files go in a unique directory under `Path.GetTempPath()` and are deleted when done.

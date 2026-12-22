@@ -1,2 +1,163 @@
 # Sherrif
-behavior-based anti-malware service for Linux
+
+[![.NET 10](https://img.shields.io/badge/.NET-10-blue.svg)](https://dotnet.microsoft.com/download/dotnet/10)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**Sherrif** is a small, single-binary, behavior-based anti-malware service for Linux. Instead of matching known signatures, it watches what processes *do* — where they run from, what they spawn, what they touch on disk, where they connect to — and correlates those behaviors against rules you define. When a rule fires it takes a response: kill the process, quarantine the file, or (planned) block the network.
+
+The goal is to keep the behavior of a host intrusion-prevention tool while dropping its weight — no eBPF toolchain, no agent framework, no signature database, no configuration sprawl. Sherrif is one trimmed, self-contained .NET 10 binary that runs as a systemd service on Linux and depends on nothing but `libc` (for `kill(2)` and `inotify`) and, for the quarantine action, `mv`/`chmod`.
+
+## How it works
+
+- **Rules** are defined in a single JSON file (`sherrif.json`). Each rule names a set of **conditions** (process, file, or network), a **correlation window**, a **minimum match count**, an optional **allowlist** of paths to ignore, and a **severity** that decides the response.
+- **Event sources** feed the engine. `ProcessMonitorService` polls `/proc` every `pollIntervalMs` (default 250 ms) and emits a `ProcessEvent` for each newly observed PID (name, path, parent, uid, args). `FileWatchService` uses `inotify` (libc P/Invoke) on the configured `watchPaths` and emits a `FileEvent` the moment a file is created, modified, or moved. A `NetworkMonitorService` (Phase 4) will emit `NetEvent`s from `/proc/net/tcp{,6}`.
+- **BehaviorEngine** is the "behavior" brain: a pure, synchronous, reflection-free class. An event *satisfies* a condition when the condition's type matches the event kind and every set field matches. Satisfying events accumulate in a **per-target sliding window**; the rule fires when *every* condition has been satisfied by at least one event in the window **and** the window holds at least `minMatches` events. Multi-condition rules therefore correlate across events from the *same* target (e.g. a process exec'd from `/tmp` **plus** a network connection from that same PID within the window) — not across unrelated processes.
+- **Responses** are dispatched by `HostService` when a rule fires, chosen by the rule's severity:
+  - `Kill` — `kill(2)` SIGTERM, then SIGKILL after a 2 s grace period (requires `CAP_KILL`).
+  - `Quarantine` — `mv` the file under `quarantineDir/<timestamp>/` and `chmod 000` it, preserving evidence.
+  - `Alert` — a structured log line (a JSONL sink lands in Phase 5).
+  - `NetBlock` — `iptables` (Phase 4, not yet implemented).
+- **Cooldown** is per-rule and per-target (`cooldownSeconds`, default 60 s) so one bad process cannot spam responses.
+- **Dry-run** (`dryRun: true`, the shipped default) logs every action instead of executing it, which is what makes rollout safe.
+
+## Configuration
+
+`sherrif.json` lives next to the executable:
+
+```json
+{
+  "pollIntervalMs": 250,
+  "watchPaths": ["/usr/local/bin", "/opt", "/tmp"],
+  "quarantineDir": "/var/lib/sherrif/quarantine",
+  "cooldownSeconds": 60,
+  "dryRun": true,
+  "rules": [
+    {
+      "name": "shell-spawn-from-tmp",
+      "description": "A shell interpreter spawned by a process running out of /tmp is a classic dropper pattern.",
+      "severity": "Kill",
+      "conditions": [
+        { "type": "Process", "processName": "^(sh|bash|dash|zsh)$", "parentProcess": ".*" }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1,
+      "ignorePaths": ["/usr/local/bin", "/opt"]
+    }
+  ]
+}
+```
+
+Top-level fields:
+
+| Field             | Meaning                                                        |
+|-------------------|----------------------------------------------------------------|
+| `pollIntervalMs`  | `/proc` poll interval for the process monitor                  |
+| `watchPaths`      | Directories watched with `inotify` for file events             |
+| `quarantineDir`   | Root directory quarantined files are moved into                |
+| `cooldownSeconds` | Per-rule, per-target cooldown that suppresses repeat responses |
+| `dryRun`          | When `true`, actions are logged instead of executed            |
+| `rules`           | The behavior rules (see below)                                 |
+
+Per-rule fields:
+
+| Field         | Meaning                                                            |
+|---------------|--------------------------------------------------------------------|
+| `name`        | Rule name (used in logs and alerts)                                |
+| `description` | Human-readable description (carried into the alert)                |
+| `severity`    | `Alert` \| `Kill` \| `Quarantine` \| `NetBlock`                   |
+| `conditions`  | List of conditions — **all** must be satisfied (AND)               |
+| `window`      | Correlation window (a .NET `TimeSpan`, e.g. `"00:00:30"`)          |
+| `minMatches`  | Minimum number of satisfying events in the window to fire          |
+| `ignorePaths` | Allowlist — events whose path matches are invisible to the rule    |
+
+Per-condition fields (unset fields match anything):
+
+| Field           | Meaning                                                        |
+|-----------------|----------------------------------------------------------------|
+| `type`          | `Process` \| `File` \| `Net` — the event kind this condition matches |
+| `processName`   | .NET regex matched against the process name                    |
+| `path`          | .NET regex matched against the process or file path            |
+| `parentProcess` | .NET regex matched against the parent process name             |
+| `uid`           | Exact numeric uid to match                                     |
+| `remotePort`    | Comma-separated list of remote ports (e.g. `"443,8080"`)       |
+| `remoteIp`      | .NET regex / CIDR matched against the remote address           |
+
+## Build & deploy
+
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+```bash
+# Run locally (any OS, for development)
+dotnet run --project Sherrif.csproj
+
+# Publish a trimmed single-file binary for Linux x64
+dotnet publish Sherrif.csproj -c Release -r linux-x64 \
+    --self-contained true /p:PublishSingleFile=true /p:PublishTrimmed=true
+```
+
+Deploy to the target host (the service file expects `/opt/sherrif`):
+
+```bash
+sudo mkdir -p /opt/sherrif
+sudo cp bin/Release/net10.0/publish/linux-x64/Sherrif /opt/sherrif/sherrif
+sudo chmod +x /opt/sherrif/sherrif
+# put your sherrif.json next to it, then:
+sudo cp deploy/sherrif.service /etc/systemd/system/sherrif.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sherrif
+journalctl -u sherrif -f
+```
+
+Sherrif needs permission to run `kill(2)` (`CAP_KILL`, or same-uid) and, for the quarantine action, to run `mv`/`chmod` (root, or the appropriate capabilities). The `deploy/sherrif.service` unit (Phase 5) carries the systemd hardening and the `CAP_KILL` / `CAP_NET_ADMIN` ambient capabilities.
+
+## Example output
+
+```text
+Starting Sherrif application...
+Loading configuration from /opt/sherrif/sherrif.json
+<HostService>: Starting up...
+<ProcessMonitorService>: Started (poll interval 250 ms)
+<FileWatchService>: Watching 3 path(s)
+<HostService>: Finished Start up
+
+# ... after a shell is spawned by a process running out of /tmp ...
+
+<ResponseService>: ALERT rule=shell-spawn-from-tmp severity=Kill — A shell interpreter spawned by a process running out of /tmp is a classic dropper pattern. :: pid=4242 name=bash path=/tmp/xmrig
+<ResponseService>: [dry-run] Would kill pid 4242.
+
+# ... after a watched file is created ...
+
+<ResponseService>: ALERT rule=... severity=Quarantine — ... :: path=/tmp/payload
+<ResponseService>: [dry-run] Would quarantine /tmp/payload.
+```
+
+## Limitations
+
+- **Polling-based process monitor.** The `/proc` poller can miss processes that live for less than `pollIntervalMs`; the `inotify` file watcher is the safety net for sub-250 ms droppers. An eBPF/auditd source can be added later behind the same `IEventSource` interface without touching the engine.
+- **Network monitoring not yet implemented.** `NetworkMonitorService` and the `NetBlock` response are Phase 4; until then `Net` conditions and `NetBlock` severity are not active.
+- **No persistent state.** Windows, cooldowns, and the process tree live in memory; a restart resets them.
+- **Alert sink is log-only.** The JSONL alert sink (`/var/log/sherrif/alerts.jsonl`) lands in Phase 5.
+- **One process per host.** There is no clustering, web UI, or remote management — it is deliberately just the behavior loop.
+
+## Testing
+
+A self-contained test harness lives in `Tester/` (no external test framework):
+
+```bash
+dotnet run --project Tester
+# ALL TESTS PASSED
+```
+
+It covers configuration deserialization (source-generated, trim-safe), `HostService` boot/shutdown, the `BehaviorEngine` (multi-condition correlation, per-target cooldown, `minMatches`, allowlist, parent-process and uid matching, window expiry), the response actions (dry-run vs. live kill and quarantine, with a recording killer and command runner), and two end-to-end scenarios (dropper → Kill, file drop → Quarantine) driven through the real pipeline with a scripted event source.
+
+## AI Assistant Config
+
+This solution uses `.github/copilot-instructions.md` to hold its rules for AI agents and code assistance tools.
+
+## License
+
+[MIT](LICENSE) — see the [LICENSE](LICENSE) file. Copyright (c) 2026 Edward Collins.
+
+---
+
+*Built with qwen3.8.*
