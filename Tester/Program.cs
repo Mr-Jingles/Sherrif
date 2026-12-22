@@ -177,10 +177,12 @@ SherrifOptions EngineOptions() => new()
 var t0 = DateTime.UtcNow;
 
 // C1: one condition satisfied is not enough — the Net half must also arrive.
+// (The event's uid=1000 may legitimately fire the non-root-only rule; the
+// assertion is that the tmp-dropper rule — which needs BOTH halves — does not.)
 {
     var engine = new BehaviorEngine(EngineOptions());
     var none = engine.Process(new ProcessEvent(4242, 1, "init", "xmrig", "/tmp/xmrig", "/tmp", 1000, "/tmp/xmrig --donate", t0), t0);
-    Check("dropper: process-from-/tmp alone does not fire", none.Count == 0);
+    Check("dropper: process-from-/tmp alone does not fire", none.All(a => a.RuleName != "tmp-dropper"));
 
     var fired = engine.Process(new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", t0.AddSeconds(1)), t0.AddSeconds(1));
     Check("dropper: process + net within window fires", fired.Count == 1);
@@ -189,20 +191,22 @@ var t0 = DateTime.UtcNow;
 }
 
 // C2: cooldown — the same target re-firing within CooldownSeconds is suppressed.
+// (The uid=1000 events also fire the non-root-only rule; the assertions are
+// scoped to the tmp-dropper rule, which is what the cooldown is being tested on.)
 {
     var engine = new BehaviorEngine(EngineOptions());
     engine.Process(new ProcessEvent(4242, 1, "init", "xmrig", "/tmp/xmrig", "/tmp", 1000, "", t0), t0);
     var first = engine.Process(new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", t0.AddSeconds(1)), t0.AddSeconds(1));
-    Check("cooldown: first burst fires", first.Count == 1);
+    Check("cooldown: first burst fires", first.Any(a => a.RuleName == "tmp-dropper"));
 
     engine.Process(new ProcessEvent(4242, 1, "init", "xmrig", "/tmp/xmrig", "/tmp", 1000, "", t0.AddSeconds(2)), t0.AddSeconds(2));
     var second = engine.Process(new NetEvent(4242, "10.0.0.5:41001", "203.0.113.9", 7777, "SYN-SENT", t0.AddSeconds(3)), t0.AddSeconds(3));
-    Check("cooldown: duplicate burst for same pid is suppressed", second.Count == 0);
+    Check("cooldown: duplicate burst for same pid is suppressed", second.All(a => a.RuleName != "tmp-dropper"));
 
     // A different target is NOT on cooldown and still fires.
     engine.Process(new ProcessEvent(9999, 1, "init", "xmrig", "/tmp/xmrig2", "/tmp", 1000, "", t0.AddSeconds(4)), t0.AddSeconds(4));
     var other = engine.Process(new NetEvent(9999, "10.0.0.6:41000", "203.0.113.9", 7777, "SYN-SENT", t0.AddSeconds(5)), t0.AddSeconds(5));
-    Check("cooldown: different pid still fires", other.Count == 1 && other[0].RuleName == "tmp-dropper");
+    Check("cooldown: different pid still fires", other.Any(a => a.RuleName == "tmp-dropper"));
 }
 
 // C3: minMatches — one beacon hit is not enough, two within the window are.
@@ -226,14 +230,16 @@ var t0 = DateTime.UtcNow;
 }
 
 // C5: parent-process correlation.
+// (A "bash" event also legitimately fires shell-spawn and, with uid=1000,
+// non-root-only; the assertions are scoped to the cron-child rule under test.)
 {
     var engine = new BehaviorEngine(EngineOptions());
     var fromCron = engine.Process(new ProcessEvent(333, 44, "cron", "bash", "/bin/bash", "/tmp", 1000, "bash job.sh", t0), t0);
-    Check("parent: bash spawned by cron fires", fromCron.Count == 1 && fromCron[0].RuleName == "cron-child");
+    Check("parent: bash spawned by cron fires", fromCron.Any(a => a.RuleName == "cron-child"));
 
     var fromSshd = new BehaviorEngine(EngineOptions())
         .Process(new ProcessEvent(334, 45, "sshd", "bash", "/bin/bash", "/home/u", 1000, "bash", t0), t0);
-    Check("parent: bash spawned by sshd does not fire cron-child", fromSshd.Count == 0);
+    Check("parent: bash spawned by sshd does not fire cron-child", fromSshd.All(a => a.RuleName != "cron-child"));
 }
 
 // C6: uid selector.

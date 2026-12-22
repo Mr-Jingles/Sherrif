@@ -54,7 +54,14 @@ public sealed class ResponseService : IResponseService
         try
         {
             // 2 s grace period: SIGTERM first, SIGKILL only if it survives.
-            return await _killer.KillAsync(pid, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            var ok = await _killer.KillAsync(pid, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            if (!ok)
+            {
+                // The killer reports failure by returning false (its contract);
+                // log it so a failed kill is never silent.
+                _logger.Error("Kill of pid {0} failed.", pid);
+            }
+            return ok;
         }
         catch (OperationCanceledException)
         {

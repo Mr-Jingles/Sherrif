@@ -145,16 +145,20 @@ internal sealed class CompiledCondition
 }
 
 /// <summary>
-/// Mutable per-rule matching state: the sliding window of satisfied events and
-/// the per-target cooldown table. Not thread-safe on its own — all access is
-/// guarded by the engine's gate.
+/// Mutable per-rule matching state: a sliding window of satisfied events and a
+/// cooldown table, both keyed per target. Not thread-safe on its own — all
+/// access is guarded by the engine's gate.
+///
+/// The window is per-target on purpose: a multi-condition rule (e.g. "process
+/// from /tmp" + "network") must correlate events from the SAME target (one pid),
+/// not mix a /tmp process from pid A with a network event from pid B.
 /// </summary>
 internal sealed class RuleState
 {
     private readonly BehaviorRule _rule;
     private readonly List<CompiledCondition> _conditions;
     private readonly long _fullMask;
-    private readonly Queue<(DateTime Ts, long SatisfiedMask)> _window = new();
+    private readonly Dictionary<string, Queue<(DateTime Ts, long SatisfiedMask)>> _windows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _cooldownUntil = new(StringComparer.Ordinal);
 
     public RuleState(BehaviorRule rule)
@@ -199,27 +203,35 @@ internal sealed class RuleState
             return false; // event is irrelevant to this rule; do not touch the window
         }
 
-        _window.Enqueue((now, satisfied));
+        var target = TargetFor(evt);
+
+        // Per-target window: only this target's events count toward the rule.
+        if (!_windows.TryGetValue(target, out var window))
+        {
+            window = new Queue<(DateTime Ts, long SatisfiedMask)>();
+            _windows[target] = window;
+        }
+
+        window.Enqueue((now, satisfied));
 
         // Slide the window: drop entries older than rule.Window.
         var cutoff = now - _rule.Window;
-        while (_window.Count > 0 && _window.Peek().Ts < cutoff)
+        while (window.Count > 0 && window.Peek().Ts < cutoff)
         {
-            _window.Dequeue();
+            window.Dequeue();
         }
 
         var union = 0L;
-        foreach (var entry in _window)
+        foreach (var entry in window)
         {
             union |= entry.SatisfiedMask;
         }
 
-        if (union != _fullMask || _window.Count < _rule.MinMatches)
+        if (union != _fullMask || window.Count < _rule.MinMatches)
         {
             return false;
         }
 
-        var target = TargetFor(evt);
         if (cooldownSeconds > 0 &&
             _cooldownUntil.TryGetValue(target, out var until) &&
             now < until)
@@ -239,9 +251,9 @@ internal sealed class RuleState
             now,
             DetailFor(evt));
 
-        // Reset the window so the same evidence cannot re-fire immediately;
-        // the cooldown table is what suppresses repeats for the same target.
-        _window.Clear();
+        // Reset this target's window so the same evidence cannot re-fire
+        // immediately; the cooldown table suppresses repeats for the target.
+        window.Clear();
 
         return true;
     }
