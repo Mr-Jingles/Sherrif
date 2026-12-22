@@ -1,2 +1,2 @@
 # Sherrif
-A linux anti malware based on behaviour not signatures
+behavior-based anti-malware service for Linux

@@ -15,7 +15,71 @@ public static partial class LinuxSyscalls
     public const int SIGTERM = 15;
     public const int SIGKILL = 9;
 
+    // inotify event masks (linux/inotify.h). Only the bits we emit are named;
+    // the full mask is still carried through so callers can inspect it.
+    public const uint IN_ACCESS = 0x00000001;
+    public const uint IN_MODIFY = 0x00000002;
+    public const uint IN_ATTRIB = 0x00000004;
+    public const uint IN_CLOSE_WRITE = 0x00000008;
+    public const uint IN_CLOSE_NOWRITE = 0x00000010;
+    public const uint IN_OPEN = 0x00000020;
+    public const uint IN_MOVED_FROM = 0x00000040;
+    public const uint IN_MOVED_TO = 0x00000080;
+    public const uint IN_CREATE = 0x00000100;
+    public const uint IN_DELETE = 0x00000200;
+    public const uint IN_DELETE_SELF = 0x00000400;
+    public const uint IN_MOVE_SELF = 0x00000800;
+    public const uint IN_UNMOUNT = 0x00002000;
+    public const uint IN_Q_OVERFLOW = 0x00004000;
+    public const uint IN_IGNORED = 0x00008000;
+
+    /// <summary>inotify_init1(2) flag: non-blocking fd (we poll with a timeout, so we don't need it, but it's harmless).</summary>
+    public const int IN_NONBLOCK = 0x00000800;
+
+    /// <summary>Fixed size of struct inotify_event (wd + mask + cookie + len), before the variable-length name.</summary>
+    public const int INOTIFY_EVENT_SIZE = 16;
+
+    /// <summary>poll(2) event: normal data may be read (same value as POLLIN).</summary>
+    public const short POLLRDNORM = 0x0001;
+
     /// <summary>libc kill(2): send signal <paramref name="sig"/> to process <paramref name="pid"/>. Returns 0 on success, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "kill", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int Kill(int pid, int sig);
+
+    /// <summary>inotify_init1(2): create an inotify instance. Returns a file descriptor, or -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "inotify_init1")]
+    public static partial int InotifyInit1(int flags);
+
+    /// <summary>inotify_add_watch(2): watch <paramref name="path"/> for <paramref name="mask"/> events. Returns a watch descriptor, or -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "inotify_add_watch", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int InotifyAddWatch(int fd, string path, uint mask);
+
+    /// <summary>inotify_rm_watch(2): remove watch <paramref name="wd"/>. Returns 0 on success, -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "inotify_rm_watch")]
+    public static partial int InotifyRmWatch(int fd, int wd);
+
+    /// <summary>read(2): read up to <paramref name="count"/> bytes from <paramref name="fd"/> into <paramref name="buf"/>. Returns byte count, 0 on EOF, -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "read")]
+    public static unsafe partial int Read(int fd, byte* buf, nint count);
+
+    /// <summary>close(2): close file descriptor <paramref name="fd"/>. Returns 0 on success, -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "close")]
+    public static partial int Close(int fd);
+
+    /// <summary>poll(2): wait for file descriptors to become ready. Returns the number of ready fds, 0 on timeout, -1 on error.</summary>
+    [LibraryImport("libc", EntryPoint = "poll")]
+    public static unsafe partial int Poll(PollFd* fds, nint nfds, int timeout);
+}
+
+/// <summary>
+/// Mirrors libc's <c>struct pollfd</c> (fd + events + revents). Used with
+/// <see cref="LinuxSyscalls.Poll"/> to wait for the inotify fd to become
+/// readable without blocking indefinitely (so shutdown stays responsive).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct PollFd
+{
+    public int Fd;
+    public short Events;
+    public short Revents;
 }

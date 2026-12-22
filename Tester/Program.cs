@@ -270,8 +270,9 @@ var t0 = DateTime.UtcNow;
 // ---------------------------------------------------------------------------
 
 var killer = new RecordingKiller();
-var dryResponse = new ResponseService(killer, new SherrifOptions { DryRun = true });
-var liveResponse = new ResponseService(killer, new SherrifOptions { DryRun = false });
+var runner = new RecordingCommandRunner();
+var dryResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = true });
+var liveResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = false });
 
 var dryResult = await dryResponse.KillAsync(4242);
 Check("response: dry-run kill returns success", dryResult);
@@ -293,6 +294,37 @@ Check("response: killer failure is logged", LastLogContains("Kill of pid 4244 fa
 var alert = new Alert("tmp-dropper", Severity.Kill, "desc", DateTime.UtcNow, "detail");
 await liveResponse.AlertAsync(alert);
 Check("response: alert is logged with rule name", LastLogContains("ALERT rule=tmp-dropper"));
+
+// Quarantine — dry-run logs instead of executing (no mv/chmod attempted).
+var qRunner = new RecordingCommandRunner();
+var qDry = new ResponseService(killer, qRunner, new SherrifOptions { DryRun = true, QuarantineDir = "/var/lib/sherrif/quarantine" });
+var qDryResult = await qDry.QuarantineAsync("/etc/cron.d/evil");
+Check("quarantine: dry-run returns success", qDryResult);
+Check("quarantine: dry-run does not call the runner", qRunner.Invocations.Count == 0);
+Check("quarantine: dry-run is logged", LastLogContains("[dry-run] Would quarantine /etc/cron.d/evil"));
+
+// Quarantine — live path moves the file under quarantineDir/<timestamp>/ and chmod 000s it.
+// (Path separators are normalized so the assertions hold on both Linux and Windows.)
+var qLiveRunner = new RecordingCommandRunner();
+var qLive = new ResponseService(killer, qLiveRunner, new SherrifOptions { DryRun = false, QuarantineDir = "/var/lib/sherrif/quarantine" });
+var qLiveResult = await qLive.QuarantineAsync("/etc/cron.d/evil");
+Check("quarantine: live returns success", qLiveResult);
+Check("quarantine: live runs mv then chmod (2 invocations)", qLiveRunner.Invocations.Count == 2);
+
+string Norm(string p) => p.Replace('\\', '/');
+Check("quarantine: mv moves the file into the quarantine dir",
+    qLiveRunner.Invocations.Count >= 1 &&
+    qLiveRunner.Invocations[0].FileName == "mv" &&
+    qLiveRunner.Invocations[0].Args.Count == 2 &&
+    Norm(qLiveRunner.Invocations[0].Args[0]) == "/etc/cron.d/evil" &&
+    Norm(qLiveRunner.Invocations[0].Args[1]).StartsWith("/var/lib/sherrif/quarantine/") &&
+    Norm(qLiveRunner.Invocations[0].Args[1]).EndsWith("/evil"));
+Check("quarantine: chmod 000 is applied to the quarantined copy",
+    qLiveRunner.Invocations.Count >= 2 &&
+    qLiveRunner.Invocations[1].FileName == "chmod" &&
+    qLiveRunner.Invocations[1].Args.Count == 2 &&
+    qLiveRunner.Invocations[1].Args[0] == "000" &&
+    Norm(qLiveRunner.Invocations[1].Args[1]).EndsWith("/evil"));
 
 // ---------------------------------------------------------------------------
 // Part E: HostService end-to-end — a scripted source drives the REAL engine +
@@ -328,10 +360,11 @@ var scripted = new ScriptedEventSource(
     new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow));
 
 var e2eKiller = new RecordingKiller();
+var e2eRunner = new RecordingCommandRunner();
 var e2eService = new HostService(
     Options.Create(e2eOptions),
     sources: new IEventSource[] { scripted },
-    response: new ResponseService(e2eKiller, e2eOptions));
+    response: new ResponseService(e2eKiller, e2eRunner, e2eOptions));
 
 var e2eStartCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 var e2eStopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -346,6 +379,65 @@ Check("e2e: no real kill was attempted", e2eKiller.Calls.Count == 0);
 
 await e2eService.StopAsync(e2eStopCts.Token);
 e2eService.Dispose();
+
+// ---------------------------------------------------------------------------
+// Part F: scenario 2 — cron write → Quarantine. A scripted FileEvent (a cron
+// file being created) drives the REAL engine + response pipeline. The rule
+// fires with severity Quarantine; the response moves the file under the
+// quarantine dir and chmod 000s it. A fake runner records the mv/chmod so no
+// real file is touched on this host.
+// ---------------------------------------------------------------------------
+
+var s2Options = new SherrifOptions
+{
+    PollIntervalMs = 250,
+    DryRun = false, // dispatch for real (through the fake runner)
+    CooldownSeconds = 60,
+    QuarantineDir = "/var/lib/sherrif/quarantine",
+    Rules = new List<BehaviorRule>
+    {
+        new()
+        {
+            Name = "cron-persistence",
+            Description = "A cron file created or modified is a persistence attempt.",
+            Severity = Severity.Quarantine,
+            Window = TimeSpan.FromSeconds(30),
+            MinMatches = 1,
+            Conditions = new List<Condition>
+            {
+                new() { Type = EventType.File, Path = "^/etc/cron" }
+            }
+        }
+    }
+};
+
+var s2Source = new ScriptedEventSource(
+    gapMs: 50,
+    new FileEvent("/etc/cron.d/evil", "CREATE", null, 0));
+
+var s2Killer = new RecordingKiller();
+var s2Runner = new RecordingCommandRunner();
+var s2Service = new HostService(
+    Options.Create(s2Options),
+    sources: new IEventSource[] { s2Source },
+    response: new ResponseService(s2Killer, s2Runner, s2Options));
+
+var s2StartCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+var s2StopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await s2Service.StartAsync(s2StartCts.Token);
+
+// Let the scripted event flow through engine → dispatch (detached task).
+await Task.Delay(400);
+
+Check("scenario2: alert was raised through the pipeline", LastLogContains("ALERT rule=cron-persistence"));
+Check("scenario2: quarantine was dispatched (mv recorded)",
+    s2Runner.Invocations.Any(i => i.FileName == "mv" && i.Args.Count == 2 && i.Args[0] == "/etc/cron.d/evil"));
+Check("scenario2: quarantined copy is chmod 000'd",
+    s2Runner.Invocations.Any(i => i.FileName == "chmod" && i.Args.Count == 2 && i.Args[0] == "000"));
+Check("scenario2: no kill was attempted", s2Killer.Calls.Count == 0);
+
+await s2Service.StopAsync(s2StopCts.Token);
+s2Service.Dispose();
 
 // ---------------------------------------------------------------------------
 Console.WriteLine();
@@ -403,4 +495,20 @@ internal sealed class ScriptedEventSource : IEventSource
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+
+/// <summary>
+/// Records every command it would run (mv, chmod, iptables) and reports success,
+/// instead of executing — so the Tester can assert on the exact invocations
+/// without touching the real filesystem (Jailer's Tester does the same for iptables).
+/// </summary>
+internal sealed class RecordingCommandRunner : ICommandRunner
+{
+    public List<(string FileName, List<string> Args)> Invocations { get; } = new();
+
+    public Task<CommandResult> RunAsync(string fileName, IEnumerable<string> arguments, bool supressOutput = false, CancellationToken cancellationToken = default)
+    {
+        Invocations.Add((fileName, arguments.ToList()));
+        return Task.FromResult(new CommandResult(0, string.Empty, string.Empty));
+    }
 }

@@ -40,7 +40,7 @@ public sealed class HostService : IHostedService, IDisposable
         // Manual wiring (Jailer pattern): every type reachable from this
         // constructor stays alive under trimming.
         _engine = new BehaviorEngine(_options);
-        _response = response ?? new ResponseService(new LinuxProcessKiller(), _options);
+        _response = response ?? new ResponseService(new LinuxProcessKiller(), new ProcessCommandRunner(), _options);
 
         if (sources is not null)
         {
@@ -49,7 +49,7 @@ public sealed class HostService : IHostedService, IDisposable
         else
         {
             _sources.Add(new ProcessMonitorService(_options));
-            // Phase 3: _sources.Add(new FileWatchService(_options));
+            _sources.Add(new FileWatchService(_options));
             // Phase 4: _sources.Add(new NetworkMonitorService(_options));
         }
 
@@ -97,12 +97,28 @@ public sealed class HostService : IHostedService, IDisposable
                             }
                             break;
 
+                        case Severity.Quarantine:
+                            string? quarantinePath = evt switch
+                            {
+                                FileEvent f => f.Path,
+                                _ => null
+                            };
+
+                            if (quarantinePath is not null)
+                            {
+                                await _response.QuarantineAsync(quarantinePath).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                _logger.Warning("Rule {0} fired with severity Quarantine but the event carries no path.", alert.RuleName);
+                            }
+                            break;
+
                         case Severity.Alert:
                             break; // alert already logged
 
                         default:
-                            // Quarantine (Phase 3) / NetBlock (Phase 4) dispatch
-                            // lands together with those actions.
+                            // NetBlock (Phase 4) dispatch lands with that action.
                             _logger.Warning("No response action implemented yet for severity {0}.", alert.Severity);
                             break;
                     }
