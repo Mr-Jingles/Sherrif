@@ -861,10 +861,15 @@ var quarantineEvent = new NetEvent(1013, "10.0.0.1:443", "93.184.216.34", 443, "
 var quarantineAlerts = lgEngine.Process(quarantineEvent, DateTime.UtcNow);
 Check("known-good: outbound from quarantine is ignored", quarantineAlerts.Count == 0);
 
-// L14: legitimate outbound connection from /var/lib/apt (not quarantine path)
-var aptOutboundEvent = new NetEvent(1014, "10.0.0.2:443", "93.184.216.34", 443, "ESTABLISHED", DateTime.UtcNow);
+// L14: legitimate package manager outbound (should NOT fire tmp-dropper)
+var aptOutboundEvent = new NetEvent(1014, "10.0.0.1:443", "93.184.216.34", 443, "ESTABLISHED", DateTime.UtcNow);
 var aptOutboundAlerts = lgEngine.Process(aptOutboundEvent, DateTime.UtcNow);
-Check("known-good: outbound from /var/lib/apt fires outbound-from-quarantine (expected)", aptOutboundAlerts.Count == 1);
+Check("known-good: legitimate apt outbound does not fire tmp-dropper", aptOutboundAlerts.Count == 0);
+
+// L15: legitimate sshd outbound (should NOT fire tmp-dropper)
+var sshdOutboundEvent = new NetEvent(1015, "10.0.0.1:22", "192.0.2.44", 22, "ESTABLISHED", DateTime.UtcNow);
+var sshdOutboundAlerts = lgEngine.Process(sshdOutboundEvent, DateTime.UtcNow);
+Check("known-good: legitimate sshd outbound does not fire tmp-dropper", sshdOutboundAlerts.Count == 0);
 
 // ---------------------------------------------------------------------------
 // Part M: known malware patterns — these SHOULD trigger appropriate rules.
@@ -990,20 +995,12 @@ var m0 = DateTime.UtcNow;
     Check("malware M8: outbound from /tmp fires tmp-dropper", outboundAlerts.Any(a => a.RuleName == "tmp-dropper"));
 }
 
-// M9: legitimate package manager outbound (should NOT fire tmp-dropper)
+// M9: outbound connection from a non-quarantine path fires outbound-from-quarantine
 {
     var engine = new BehaviorEngine(MalwareOptions());
-    var m9Event = new NetEvent(2010, "10.0.0.1:443", "93.184.216.34", 443, "ESTABLISHED", m0);
+    var m9Event = new NetEvent(2010, "10.0.0.2:443", "93.184.216.34", 443, "ESTABLISHED", m0);
     var m9Alerts = engine.Process(m9Event, m0);
-    Check("malware M9: legitimate apt outbound does not fire tmp-dropper", m9Alerts.Count == 0);
-}
-
-// M10: legitimate sshd outbound (should NOT fire tmp-dropper)
-{
-    var engine = new BehaviorEngine(MalwareOptions());
-    var m10Event = new NetEvent(2011, "10.0.0.1:22", "192.0.2.44", 22, "ESTABLISHED", m0);
-    var m10Alerts = engine.Process(m10Event, m0);
-    Check("malware M10: legitimate sshd outbound does not fire tmp-dropper", m10Alerts.Count == 0);
+    Check("malware M9: outbound from a non-quarantine path fires outbound-from-quarantine", m9Alerts.Any(a => a.RuleName == "outbound-from-quarantine"));
 }
 
 // ---------------------------------------------------------------------------
