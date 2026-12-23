@@ -42,6 +42,20 @@ void Check(string name, bool condition)
     if (!condition) failures++;
 }
 
+// The JSONL alert sink (Phase 5) appends to options.AlertLogPath. On this
+// (Windows) test host the default /var/log/sherrif/alerts.jsonl would resolve
+// to an unwanted C:\var\... path, so every SherrifOptions instance in the
+// Tester is pointed at a temp file instead. The dedicated sink check (Part K)
+// uses its own temp path and asserts on the written JSON line.
+var tempAlertLog = Path.Combine(Path.GetTempPath(), $"sherrif-tester-alerts-{Guid.NewGuid():N}.jsonl");
+
+SherrifOptions TestOptions(Action<SherrifOptions>? mutate = null)
+{
+    var o = new SherrifOptions { AlertLogPath = tempAlertLog };
+    mutate?.Invoke(o);
+    return o;
+}
+
 // ---------------------------------------------------------------------------
 // Part A: configuration — source-generated (trim-safe) deserialization.
 // ---------------------------------------------------------------------------
@@ -52,6 +66,9 @@ try
 {
     options = JsonSerializer.Deserialize(File.ReadAllText(configPath), SherrifJsonContext.Default.SherrifOptions);
     deserialized = options != null;
+    // Point the JSONL sink at a temp file so the (Windows) test host never
+    // writes to C:\var\log\sherrif\... (the shipped default).
+    if (options != null) options.AlertLogPath = tempAlertLog;
 }
 catch (Exception ex)
 {
@@ -78,7 +95,7 @@ Check("options.Validate() passes", validationOk);
 // ---------------------------------------------------------------------------
 // Part B: HostService boots and shuts down gracefully.
 // ---------------------------------------------------------------------------
-var service = new HostService(Options.Create(options ?? new SherrifOptions()));
+var service = new HostService(Options.Create(options ?? new SherrifOptions { AlertLogPath = tempAlertLog }));
 var startCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -124,6 +141,7 @@ SherrifOptions EngineOptions() => new()
     PollIntervalMs = 250,
     DryRun = true,
     CooldownSeconds = 60,
+    AlertLogPath = tempAlertLog,
     Rules = new List<BehaviorRule>
     {
         new()
@@ -290,8 +308,8 @@ var t0 = DateTime.UtcNow;
 
 var killer = new RecordingKiller();
 var runner = new RecordingCommandRunner();
-var dryResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = true });
-var liveResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = false });
+var dryResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = true, AlertLogPath = tempAlertLog });
+var liveResponse = new ResponseService(killer, runner, new SherrifOptions { DryRun = false, AlertLogPath = tempAlertLog });
 
 var dryResult = await dryResponse.KillAsync(4242);
 Check("response: dry-run kill returns success", dryResult);
@@ -316,7 +334,7 @@ Check("response: alert is logged with rule name", LastLogContains("ALERT rule=tm
 
 // Quarantine — dry-run logs instead of executing (no mv/chmod attempted).
 var qRunner = new RecordingCommandRunner();
-var qDry = new ResponseService(killer, qRunner, new SherrifOptions { DryRun = true, QuarantineDir = "/var/lib/sherrif/quarantine" });
+var qDry = new ResponseService(killer, qRunner, new SherrifOptions { DryRun = true, QuarantineDir = "/var/lib/sherrif/quarantine", AlertLogPath = tempAlertLog });
 var qDryResult = await qDry.QuarantineAsync("/etc/cron.d/evil");
 Check("quarantine: dry-run returns success", qDryResult);
 Check("quarantine: dry-run does not call the runner", qRunner.Invocations.Count == 0);
@@ -325,7 +343,7 @@ Check("quarantine: dry-run is logged", LastLogContains("[dry-run] Would quaranti
 // Quarantine — live path moves the file under quarantineDir/<timestamp>/ and chmod 000s it.
 // (Path separators are normalized so the assertions hold on both Linux and Windows.)
 var qLiveRunner = new RecordingCommandRunner();
-var qLive = new ResponseService(killer, qLiveRunner, new SherrifOptions { DryRun = false, QuarantineDir = "/var/lib/sherrif/quarantine" });
+var qLive = new ResponseService(killer, qLiveRunner, new SherrifOptions { DryRun = false, QuarantineDir = "/var/lib/sherrif/quarantine", AlertLogPath = tempAlertLog });
 var qLiveResult = await qLive.QuarantineAsync("/etc/cron.d/evil");
 Check("quarantine: live returns success", qLiveResult);
 Check("quarantine: live runs mv then chmod (2 invocations)", qLiveRunner.Invocations.Count == 2);
@@ -355,6 +373,7 @@ var e2eOptions = new SherrifOptions
     PollIntervalMs = 250,
     DryRun = true,
     CooldownSeconds = 60,
+    AlertLogPath = tempAlertLog,
     Rules = new List<BehaviorRule>
     {
         new()
@@ -413,6 +432,7 @@ var s2Options = new SherrifOptions
     DryRun = false, // dispatch for real (through the fake runner)
     CooldownSeconds = 60,
     QuarantineDir = "/var/lib/sherrif/quarantine",
+    AlertLogPath = tempAlertLog,
     Rules = new List<BehaviorRule>
     {
         new()
@@ -471,6 +491,7 @@ SherrifOptions BeaconOptions(bool dryRun) => new()
     PollIntervalMs = 250,
     DryRun = dryRun,
     CooldownSeconds = 60,
+    AlertLogPath = tempAlertLog,
     Rules = new List<BehaviorRule>
     {
         new()
@@ -680,6 +701,71 @@ Check("monitor: v6 line parses (loopback + inode)",
 var parsedV6Conn = NetworkMonitorService.ParseLine(v6Conn);
 Check("monitor: v6 connection parses (remote ip + port)",
     parsedV6Conn is not null && parsedV6Conn.Value.RemoteIp == "2001:db8::5" && parsedV6Conn.Value.RemotePort == 7716);
+
+// ---------------------------------------------------------------------------
+// Part K: JSONL alert sink (Phase 5) — AlertAsync appends one JSON line per
+// alert to options.AlertLogPath. Verified in isolation with a fresh file so we
+// can assert on the exact bytes written (the shared temp file above is used by
+// the other parts and would carry their alerts too).
+// ---------------------------------------------------------------------------
+
+var sinkPath = Path.Combine(Path.GetTempPath(), $"sherrif-tester-sink-{Guid.NewGuid():N}.jsonl");
+var sinkOptions = TestOptions(o => o.AlertLogPath = sinkPath);
+var sinkResponse = new ResponseService(new RecordingKiller(), new RecordingCommandRunner(), sinkOptions);
+
+var sinkAlert = new Alert("tmp-dropper", Severity.Kill, "A dropper ran from /tmp", DateTime.UtcNow, "pid=4242 path=/tmp/xmrig");
+await sinkResponse.AlertAsync(sinkAlert);
+
+var sinkLines = File.Exists(sinkPath) ? File.ReadAllLines(sinkPath) : Array.Empty<string>();
+Check("sink: alert appended exactly one JSON line", sinkLines.Length == 1);
+
+bool sinkParsedOk = false;
+string? sinkRule = null;
+string? sinkSeverity = null;
+string? sinkDetail = null;
+if (sinkLines.Length == 1)
+{
+    try
+    {
+        using var doc = JsonDocument.Parse(sinkLines[0]);
+        var root = doc.RootElement;
+        sinkRule = root.TryGetProperty("ruleName", out var rn) ? rn.GetString() : null;
+        sinkSeverity = root.TryGetProperty("severity", out var sv) ? sv.GetString() : null;
+        sinkDetail = root.TryGetProperty("detail", out var dt) ? dt.GetString() : null;
+        sinkParsedOk = sinkRule == "tmp-dropper" && sinkSeverity == "Kill" && sinkDetail == "pid=4242 path=/tmp/xmrig";
+    }
+    catch
+    {
+        sinkParsedOk = false;
+    }
+}
+Check("sink: JSON line carries ruleName/severity(string)/detail", sinkParsedOk);
+
+// A second alert appends a second line (append, not overwrite).
+await sinkResponse.AlertAsync(new Alert("beacon", Severity.NetBlock, "Beacon", DateTime.UtcNow, "ip=203.0.113.9"));
+var sinkLines2 = File.Exists(sinkPath) ? File.ReadAllLines(sinkPath) : Array.Empty<string>();
+Check("sink: second alert appends (two lines total)", sinkLines2.Length == 2);
+
+// A sink write failure is logged and swallowed — AlertAsync still succeeds and
+// the console line is still emitted (an alert is never lost to a sink problem).
+// We force a genuine write failure cross-platform by pointing the path at an
+// existing directory (File.AppendAllText to a directory throws IOException).
+var badSinkDir = Path.Combine(Path.GetTempPath(), $"sherrif-tester-bad-{Guid.NewGuid():N}");
+Directory.CreateDirectory(badSinkDir);
+var badSinkOptions = TestOptions(o => o.AlertLogPath = badSinkDir);
+var badSinkResponse = new ResponseService(new RecordingKiller(), new RecordingCommandRunner(), badSinkOptions);
+var badSinkOk = true;
+try
+{
+    await badSinkResponse.AlertAsync(new Alert("x", Severity.Alert, "d", DateTime.UtcNow, "detail"));
+}
+catch (Exception ex)
+{
+    badSinkOk = false;
+    Console.WriteLine($"  (sink failure threw: {ex.Message})");
+}
+Check("sink: write failure is swallowed (AlertAsync does not throw)", badSinkOk);
+Check("sink: write failure is logged", LastLogContains("Alert JSONL sink write"));
 
 // ---------------------------------------------------------------------------
 Console.WriteLine();

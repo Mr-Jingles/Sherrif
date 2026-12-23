@@ -88,6 +88,14 @@ public sealed class SherrifOptions
     /// <summary>Where quarantined files are moved.</summary>
     public string QuarantineDir { get; set; } = "/var/lib/sherrif/quarantine";
 
+    /// <summary>
+    /// Where alerts are appended as JSON lines (one <see cref="Alert"/> per line).
+    /// The parent directory is created on first write if it does not exist; a
+    /// failure to write is logged but never aborts the alert (the console line
+    /// is always emitted).
+    /// </summary>
+    public string AlertLogPath { get; set; } = "/var/log/sherrif/alerts.jsonl";
+
     /// <summary>Per-rule + per-target cooldown so one bad process cannot spam responses.</summary>
     public int CooldownSeconds { get; set; } = 60;
 
@@ -112,6 +120,11 @@ public sealed class SherrifOptions
         if (string.IsNullOrWhiteSpace(QuarantineDir))
         {
             throw new InvalidOperationException("quarantineDir must not be empty.");
+        }
+
+        if (string.IsNullOrWhiteSpace(AlertLogPath))
+        {
+            throw new InvalidOperationException("alertLogPath must not be empty.");
         }
 
         foreach (var rule in Rules)
@@ -145,6 +158,7 @@ public sealed class SherrifOptions
 /// </summary>
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SherrifOptions))]
+[JsonSerializable(typeof(Alert))]
 public partial class SherrifJsonContext : JsonSerializerContext
 {
 }

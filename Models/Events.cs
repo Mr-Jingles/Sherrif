@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Sherrif.Models;
 
 /// <summary>Base type for everything an <c>IEventSource</c> can emit.</summary>
@@ -34,7 +36,7 @@ public sealed record NetEvent(
 /// <summary>Raised by the BehaviorEngine when a rule fires.</summary>
 public sealed record Alert(
     string RuleName,
-    Severity Severity,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<Severity>))] Severity Severity,
     string Description,
     DateTime RaisedUtc,
     string Detail);

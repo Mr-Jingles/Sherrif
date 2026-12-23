@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sherrif.Models;
 
 namespace Sherrif.Services;
@@ -42,6 +43,7 @@ public sealed class ResponseService : IResponseService
     private readonly SherrifOptions _options;
     private readonly IIptablesService _iptables;
     private readonly ILogger _logger = Log.ForContext<ResponseService>();
+    private readonly object _alertSinkGate = new();
 
     public ResponseService(IProcessKiller killer, ICommandRunner runner, SherrifOptions options)
     {
@@ -176,7 +178,44 @@ public sealed class ResponseService : IResponseService
             string.IsNullOrEmpty(alert.Description) ? "(no description)" : alert.Description,
             alert.Detail);
 
-        // TODO(Phase 5): append a JSON line to /var/log/sherrif/alerts.jsonl.
+        AppendAlertJsonLine(alert);
         return Task.CompletedTask;
+    }
+
+    // Alerts are always recorded (even in dry-run — that is the point of
+    // dry-run: log everything, act on nothing). The console line above is the
+    // primary record; this JSONL line is the machine-readable one. A failure
+    // to write (missing directory, permissions) is logged and swallowed: an
+    // alert must never be lost to a sink problem, and the sink must never
+    // take the service down.
+    private void AppendAlertJsonLine(Alert alert)
+    {
+        var path = _options.AlertLogPath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            // Source-generated (trim-safe) serializer; Severity is written as
+            // its string name (JsonStringEnumConverter on the Alert property).
+            var line = JsonSerializer.Serialize(alert, SherrifJsonContext.Default.Alert);
+
+            lock (_alertSinkGate)
+            {
+                File.AppendAllText(path, line + Environment.NewLine);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Alert JSONL sink write to {0} failed: {1}", path, ex.Message);
+        }
     }
 }

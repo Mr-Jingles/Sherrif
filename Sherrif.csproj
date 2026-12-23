@@ -28,6 +28,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="deploy\sherrif.service">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
     <None Update="sherrif.json">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
