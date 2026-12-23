@@ -93,12 +93,12 @@ internal sealed class CompiledCondition
 
         if (condition.RemotePort is { Length: > 0 } ports)
         {
-            foreach (var part in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var part in ports.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 if (!int.TryParse(part, out var port) || port is < 1 or > 65535)
                 {
                     throw new InvalidOperationException(
-                        $"Invalid remote port '{part}' (expected a comma-separated list of 1-65535).");
+                        $"Invalid remote port '{part}' (expected a pipe-separated list of 1-65535).");
                 }
 
                 _remotePorts.Add(port);

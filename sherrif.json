@@ -34,7 +34,7 @@
       "conditions": [
         {
           "type": "Net",
-          "remotePort": "443,8080,8443"
+          "remotePort": "443|8080|8443"
         }
       ],
       "window": "00:01:00",
