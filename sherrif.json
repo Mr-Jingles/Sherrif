@@ -113,14 +113,13 @@
     },
     {
       "name": "beacon",
-      "description": "Repeated outbound connections to the same remote IP on a non-standard port (C2 beaconing pattern).",
+      "description": "Repeated outbound connections to the same remote IP on known C2 ports (beaconing pattern).",
       "severity": "NetBlock",
       "conditions": [
         {
           "type": "Net",
-          "remotePortMin": 4444,
-          "remotePortMax": 31337,
-          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost|10\\.0\\.0\\.1|192\\.168\\.1\\.100|10\\.0\\.0\\.5).*$"
+          "remotePort": "4444,5555,6666,7777,8888,9999,1337,31337,12345,1234,4443,8443,5000,8080,8888",
+          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost).*$"
         }
       ],
       "window": "00:05:00",
@@ -135,7 +134,7 @@
           "type": "Process",
           "processName": "^bash$",
           "parentProcess": "^cron$",
-          "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/opt$|^/opt/.*|^/usr/local/bin$|^/usr/local/bin/.*|^/root$|^/root/.*|^/home/.*$",
+          "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/opt$|^/opt/.*|^/usr/local/bin$|^/usr/local/bin/.*|^/root$|^/root/.*|^/home/.*$|^/bin$|^/bin/.*|^/usr/bin$",
           "uid": "^(?!0$)\\d+$",
           "args": ".*-c.*|.*-i.*|.*--rcfile.*|.*--norc.*|.*--login.*|.*-s.*|.*-p.*|.*-u.*|.*-x.*|.*-c.*\\$\\(.*\\).*|.*base64.*|.*eval.*|.*python.*|.*perl.*|.*ruby.*|.*node.*|.*php.*|.*\\$\\(.*\\).*|.*\\`.*\\`.*"
         }
@@ -150,7 +149,7 @@
       "conditions": [
         {
           "type": "File",
-          "path": "^/etc/cron(/d)?(/[^/]+)?$"
+          "path": "^/etc/cron(tab)?(.)?(d)?(/d)?(/[^/]+)?$"
         },
         {
           "type": "File",

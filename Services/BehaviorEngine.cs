@@ -74,11 +74,13 @@ internal sealed class CompiledCondition
 {
     private readonly EventType _type;
     private readonly Regex? _processName;
+    public Regex? PathRegex => _path;
     private readonly Regex? _path;
     private readonly Regex? _parentProcess;
     private readonly Regex? _uid;
     private readonly int? _remotePortMin;
     private readonly int? _remotePortMax;
+    private readonly HashSet<int>? _remotePort;  // specific ports (e.g., C2 list)
     private readonly Regex? _remoteIp;
 
     public CompiledCondition(Condition condition)
@@ -92,7 +94,6 @@ internal sealed class CompiledCondition
         _uid = Compile(condition.Uid);
         _remotePortMin = condition.RemotePortMin;
         _remotePortMax = condition.RemotePortMax;
-        _remoteIp = Compile(condition.RemoteIp);
 
         if (condition.RemotePort is { Length: > 0 } ports)
         {
@@ -104,10 +105,12 @@ internal sealed class CompiledCondition
                         $"Invalid remote port '{part}' (expected a comma-separated list of 1-65535).");
                 }
 
-                _remotePortMin ??= port;
-                _remotePortMax ??= port;
+                _remotePort ??= new HashSet<int>();
+                _remotePort.Add(port);
             }
         }
+
+        _remoteIp = Compile(condition.RemoteIp);
     }
 
     private static Regex? Compile(string? pattern)
@@ -140,6 +143,7 @@ internal sealed class CompiledCondition
             case NetEvent n when _type == EventType.Net:
                 if (_remotePortMin.HasValue && n.RemotePort < _remotePortMin.Value) return false;
                 if (_remotePortMax.HasValue && n.RemotePort > _remotePortMax.Value) return false;
+                if (_remotePort is not null && !_remotePort.Contains(n.RemotePort)) return false;
                 if (_remoteIp is not null && !_remoteIp.IsMatch(n.RemoteAddr)) return false;
                 return true;
 
