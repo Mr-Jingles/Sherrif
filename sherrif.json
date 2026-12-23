@@ -155,7 +155,8 @@
         },
         {
           "type": "Net",
-          "remotePort": "^\\d{1,5}$"
+          "remotePortMin": 1,
+          "remotePortMax": 65535
         }
       ],
       "window": "00:01:00",
