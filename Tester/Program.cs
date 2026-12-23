@@ -1101,9 +1101,7 @@ var m0 = DateTime.UtcNow;
     var procEvent = new ProcessEvent(2014, 1, "init", "miner", "/tmp/miner", "/tmp/miner", 1000, "/tmp/miner --stratum", m0);
     engine.Process(procEvent, m0);
     var netEvent = new NetEvent(2014, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", m0.AddSeconds(1));
-    engine.Process(netEvent, m0.AddSeconds(1));
-    var netEvent2 = new NetEvent(2014, "10.0.0.5:41001", "203.0.113.9", 7777, "SYN-SENT", m0.AddSeconds(2));
-    var netAlerts = engine.Process(netEvent2, m0.AddSeconds(2));
+    var netAlerts = engine.Process(netEvent, m0.AddSeconds(1));
     Check("malware M13: miner from /tmp + C2 net fires tmp-dropper", netAlerts.Any(a => a.RuleName == "tmp-dropper"));
 }
 
