@@ -6,11 +6,11 @@ After=network.target
 # Type=simple: no sd_notify handshake (keeps the zero-new-packages constraint;
 # the generic host still runs the IHostedService lifecycle).
 Type=simple
-ExecStart=/opt/sherrif/sherrif
+ExecStart=/opt/sherrif/Sherrif
 Restart=always
 RestartSec=5
 User=root
-# Hardening (Jailer-style minimal surface):
+# Hardening:
 NoNewPrivileges=true
 ProtectHome=true
 ProtectKernelTunables=true
