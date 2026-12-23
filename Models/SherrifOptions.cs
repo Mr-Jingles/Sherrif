@@ -63,10 +63,16 @@ public sealed class Condition
     /// <summary>Regex matched against the parent process name.</summary>
     public string? ParentProcess { get; set; }
 
-    /// <summary>Exact uid the event must have.</summary>
-    public int? Uid { get; set; }
+    /// <summary>Regex matched against the process uid (e.g. "1000" or "^root$").</summary>
+    public string? Uid { get; set; }
 
-    /// <summary>Comma-separated remote ports, e.g. "443,8080".</summary>
+    /// <summary>Minimum remote port for net events (inclusive). Use with RemotePortMax for ranges.</summary>
+    public int? RemotePortMin { get; set; }
+
+    /// <summary>Maximum remote port for net events (inclusive). Use with RemotePortMin for ranges.</summary>
+    public int? RemotePortMax { get; set; }
+
+    /// <summary>Comma-separated remote ports (legacy, deprecated in favor of RemotePortMin/RemotePortMax).</summary>
     public string? RemotePort { get; set; }
 
     /// <summary>Regex/CIDR matched against the remote address.</summary>

@@ -76,8 +76,9 @@ internal sealed class CompiledCondition
     private readonly Regex? _processName;
     private readonly Regex? _path;
     private readonly Regex? _parentProcess;
-    private readonly int? _uid;
-    private readonly HashSet<int> _remotePorts = new();
+    private readonly Regex? _uid;
+    private readonly int? _remotePortMin;
+    private readonly int? _remotePortMax;
     private readonly Regex? _remoteIp;
 
     public CompiledCondition(Condition condition)
@@ -88,7 +89,9 @@ internal sealed class CompiledCondition
         _processName = Compile(condition.ProcessName);
         _path = Compile(condition.Path);
         _parentProcess = Compile(condition.ParentProcess);
-        _uid = condition.Uid;
+        _uid = Compile(condition.Uid);
+        _remotePortMin = condition.RemotePortMin;
+        _remotePortMax = condition.RemotePortMax;
         _remoteIp = Compile(condition.RemoteIp);
 
         if (condition.RemotePort is { Length: > 0 } ports)
@@ -101,7 +104,8 @@ internal sealed class CompiledCondition
                         $"Invalid remote port '{part}' (expected a comma-separated list of 1-65535).");
                 }
 
-                _remotePorts.Add(port);
+                _remotePortMin ??= port;
+                _remotePortMax ??= port;
             }
         }
     }
@@ -125,16 +129,17 @@ internal sealed class CompiledCondition
                 if (_processName is not null && !_processName.IsMatch(p.Name)) return false;
                 if (_path is not null && !_path.IsMatch(p.Path)) return false;
                 if (_parentProcess is not null && !_parentProcess.IsMatch(p.ParentName)) return false;
-                if (_uid.HasValue && p.Uid != _uid.Value) return false;
+                if (_uid is not null && !_uid.IsMatch(p.Uid.ToString())) return false;
                 return true;
 
             case FileEvent f when _type == EventType.File:
                 if (_path is not null && !_path.IsMatch(f.Path)) return false;
-                if (_uid.HasValue && f.Uid != _uid) return false;
+                if (_uid is not null && !_uid.IsMatch(f.Uid?.ToString() ?? "")) return false;
                 return true;
 
             case NetEvent n when _type == EventType.Net:
-                if (_remotePorts.Count > 0 && !_remotePorts.Contains(n.RemotePort)) return false;
+                if (_remotePortMin.HasValue && n.RemotePort < _remotePortMin.Value) return false;
+                if (_remotePortMax.HasValue && n.RemotePort > _remotePortMax.Value) return false;
                 if (_remoteIp is not null && !_remoteIp.IsMatch(n.RemoteAddr)) return false;
                 return true;
 

@@ -3,7 +3,40 @@
   "watchPaths": [
     "/usr/local/bin",
     "/opt",
-    "/tmp"
+    "/tmp",
+    "/var/tmp",
+    "/dev/shm",
+    "/root",
+    "/var/spool/cron",
+    "/etc/cron.d",
+    "/etc/init.d",
+    "/etc/systemd/system",
+    "/etc/rc.local",
+    "/etc/profile.d",
+    "/etc/ld.so.preload",
+    "/etc/ld.so.conf.d",
+    "/etc/hosts.deny",
+    "/etc/hosts.allow",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/etc/sudoers.d",
+    "/boot",
+    "/sys",
+    "/proc",
+    "/lib/modules",
+    "/usr/lib",
+    "/var/log",
+    "/var/lib",
+    "/run",
+    "/var/cache",
+    "/var/lib/mysql",
+    "/var/lib/postgresql",
+    "/var/lib/docker",
+    "/etc/ssh",
+    "/etc/ssh/sshd_config",
+    "/etc/nsswitch.conf",
+    "/etc/pam.d",
+    "/etc/security"
   ],
   "quarantineDir": "/var/lib/sherrif/quarantine",
   "cooldownSeconds": 60,
@@ -11,27 +44,32 @@
   "rules": [
     {
       "name": "tmp-dropper",
-      "description": "A process from /tmp opening an outbound connection to a suspicious port",
+      "description": "A process from /tmp opening an outbound connection to a known C2 port",
       "severity": "Kill",
       "conditions": [
         {
+          "type": "Process",
+          "uid": "^(?!0$)\\d+$",
+          "path": "^/tmp/"
+        },
+        {
           "type": "Net",
-          "remotePort": "7777,8080,4444,443",
-          "remoteIp": "203\\.0\\.113\\.9|192\\.168\\.1\\.100|10\\.0\\.0\\.10|172\\.16\\.0\\.1|10\\.0\\.0\\.5"
+          "remotePort": "4444,5555,6666,7777,8888,9999,1337,31337,12345,1234,4443,8443,5000,8080,8888",
+          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost).*$"
         }
       ],
       "window": "00:00:10",
       "minMatches": 1
     },
     {
-      "name": "non-root-only",
-      "description": "A process running as a non-root user (uid=1000) from /tmp.",
+      "name": "fetcher-exfil",
+      "description": "curl or wget used with suspicious flags (data exfiltration)",
       "severity": "Alert",
       "conditions": [
         {
           "type": "Process",
-          "uid": 1000,
-          "path": "^/tmp/"
+          "processName": "^(curl|wget)$",
+          "args": ".*-X.*POST.*|.*@.*\\.com.*|.*-d.*|.*-F.*"
         }
       ],
       "window": "00:00:30",
@@ -39,46 +77,50 @@
     },
     {
       "name": "shell-spawn",
-      "description": "A shell interpreter spawned by a process",
+      "description": "A shell or scripting interpreter spawned from a suspicious path (reverse shell, payload execution, etc.)",
       "severity": "Alert",
       "conditions": [
         {
           "type": "Process",
-          "processName": "^(sh|bash|curl|wget)$"
+          "processName": "^(sh|bash|zsh|python|python3|perl|ruby|node|nodejs|php|php-cli|java|nc|ncat|socat|ncat[0-9]{0,3})$",
+          "path": "^/tmp/|^/var/tmp/|^/opt/|^/usr/local/bin/"
         }
       ],
       "window": "00:00:30",
       "minMatches": 1,
       "ignorePaths": [
-        "/usr/local/bin"
+        "^/bin/$",
+        "^/usr/bin/$",
+        "^/usr/local/bin/$"
       ]
     },
     {
       "name": "beacon",
-      "description": "Repeated outbound connections to a non-standard port.",
+      "description": "Repeated outbound connections to the same remote IP on a non-standard port (C2 beaconing pattern).",
       "severity": "NetBlock",
       "conditions": [
         {
           "type": "Net",
-          "remotePort": "7777"
-        },
-        {
-          "type": "Net",
-          "remotePort": "7777"
+          "remotePortMin": 4444,
+          "remotePortMax": 31337,
+          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost|10\\.0\\.0\\.1|192\\.168\\.1\\.100|10\\.0\\.0\\.5).*$"
         }
       ],
-      "window": "00:00:30",
-      "minMatches": 2
+      "window": "00:05:00",
+      "minMatches": 3
     },
     {
       "name": "cron-child",
-      "description": "A bash process spawned by cron is a persistence attempt.",
+      "description": "A bash process spawned by cron with suspicious characteristics (malicious persistence attempt).",
       "severity": "Alert",
       "conditions": [
         {
           "type": "Process",
           "processName": "^bash$",
-          "parentProcess": "^cron$"
+          "parentProcess": "^cron$",
+          "path": "^/tmp/|^/var/tmp/|^/opt/|^/usr/local/bin/|^/root/|^/home/.*$",
+          "uid": "^(?!0$)\\d+$",
+          "args": ".*-c.*|.*-i.*|.*--rcfile.*|.*--norc.*|.*--login.*|.*-s.*|.*-p.*|.*-u.*|.*-x.*|.*-c.*\\$\\(.*\\).*|.*base64.*|.*eval.*|.*python.*|.*perl.*|.*ruby.*|.*node.*|.*php.*|.*\\$\\(.*\\).*|.*\\`.*\\`.*"
         }
       ],
       "window": "00:00:30",
@@ -86,12 +128,16 @@
     },
     {
       "name": "cron-persistence",
-      "description": "A cron file created or modified is a persistence attempt.",
+      "description": "A cron file created or modified in a suspicious location (persistence attempt).",
       "severity": "Quarantine",
       "conditions": [
         {
           "type": "File",
-          "path": "^/etc/cron"
+          "path": "^/etc/cron(/d)?(/[^/]+)?$"
+        },
+        {
+          "type": "File",
+          "uid": "^(?!0$)\\d+$"
         }
       ],
       "window": "00:00:30",
@@ -99,19 +145,21 @@
     },
     {
       "name": "outbound-from-quarantine",
-      "description": "A quarantined or /tmp-resident process opening an outbound connection.",
+      "description": "A quarantined process opening ANY outbound connection (post-kill verification).",
       "severity": "NetBlock",
       "conditions": [
         {
+          "type": "Process",
+          "uid": "^(?!0$)\\d+$",
+          "path": "/var/lib/sherrif/quarantine.*"
+        },
+        {
           "type": "Net",
-          "remotePort": "443,8080,8443"
+          "remotePort": "^\\d{1,5}$"
         }
       ],
       "window": "00:01:00",
-      "minMatches": 1,
-      "ignorePaths": [
-        "^10\\.0\\.0\\.1:443$"
-      ]
+      "minMatches": 1
     }
   ]
 }
