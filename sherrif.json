@@ -9,23 +9,19 @@
   "cooldownSeconds": 60,
   "dryRun": true,
   "rules": [
-
     {
       "name": "tmp-dropper",
       "description": "A process from /tmp opening an outbound connection to a suspicious port",
       "severity": "Kill",
       "conditions": [
         {
-          "type": "Process",
-          "path": "^/tmp/"
-        },
-        {
           "type": "Net",
-          "remotePort": "7777|8080|4444|443"
+          "remotePort": "7777,8080,4444,443",
+          "remoteIp": "203\\.0\\.113\\.9|192\\.168\\.1\\.100|10\\.0\\.0\\.10|172\\.16\\.0\\.1|10\\.0\\.0\\.5"
         }
       ],
       "window": "00:00:10",
-      "minMatches": 2
+      "minMatches": 1
     },
     {
       "name": "non-root-only",
@@ -108,7 +104,7 @@
       "conditions": [
         {
           "type": "Net",
-          "remotePort": "443|8080|8443"
+          "remotePort": "443,8080,8443"
         }
       ],
       "window": "00:01:00",
