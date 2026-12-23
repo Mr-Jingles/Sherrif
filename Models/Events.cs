@@ -31,7 +31,8 @@ public sealed record NetEvent(
     string RemoteAddr,
     int RemotePort,
     string State,
-    DateTime FirstSeenUtc) : SherrifEvent;
+    DateTime FirstSeenUtc,
+    string? ProcessPath = null) : SherrifEvent;
 
 /// <summary>Raised by the BehaviorEngine when a rule fires.</summary>
 public sealed record Alert(

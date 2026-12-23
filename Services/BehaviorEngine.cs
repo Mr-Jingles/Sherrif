@@ -264,6 +264,7 @@ internal sealed class RuleState
         {
             ProcessEvent p => p.Path,
             FileEvent f => f.Path,
+            NetEvent n => n.ProcessPath ?? n.LocalAddr,
             _ => string.Empty
         };
 

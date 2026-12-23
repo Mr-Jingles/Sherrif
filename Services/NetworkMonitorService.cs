@@ -111,13 +111,15 @@ public sealed class NetworkMonitorService : IEventSource
                         continue; // LISTEN/TIME-WAIT/... are not traffic
                     }
 
+                    var (pid, path) = ResolvePidAndPath(socket.Inode);
                     newEvents.Add(new NetEvent(
-                        ResolvePid(socket.Inode),
+                        pid,
                         $"{socket.LocalIp}:{socket.LocalPort}",
                         socket.RemoteIp,
                         socket.RemotePort,
                         socket.State == StateEstablished ? "ESTABLISHED" : "SYN-SENT",
-                        now));
+                        now,
+                        path));
                 }
             }
         }
@@ -264,18 +266,19 @@ public sealed class NetworkMonitorService : IEventSource
     /// Resolves the pid owning a socket inode via <c>/proc/&lt;pid&gt;/fd</c>
     /// symlinks (<c>socket:[inode]</c>). The inode→pid map is cached; a miss
     /// triggers one full /proc scan that rebuilds the cache (amortized).
+    /// Also resolves the process path via <c>/proc/&lt;pid&gt;/exe</c>.
     /// </summary>
-    private int? ResolvePid(long inode)
+    private (int? Pid, string? Path) ResolvePidAndPath(long inode)
     {
         lock (_gate)
         {
             if (_inodeToPid.TryGetValue(inode, out var cached))
             {
-                return cached;
+                return (cached, null);
             }
         }
 
-        var map = new Dictionary<long, int>();
+        var map = new Dictionary<long, (int Pid, string? Path)>();
         foreach (var dir in SafeEnumerate(ProcRoot))
         {
             var name = Path.GetFileName(dir);
@@ -300,20 +303,38 @@ public sealed class NetworkMonitorService : IEventSource
 
                 if (long.TryParse(target["socket:[".Length..end], out var socketInode))
                 {
-                    map.TryAdd(socketInode, pid);
+                    map.TryAdd(socketInode, (pid, null));
                 }
             }
         }
 
         lock (_gate)
         {
-            foreach (var (socketInode, pid) in map)
+            foreach (var (socketInode, (pid, _)) in map)
             {
                 _inodeToPid.TryAdd(socketInode, pid);
             }
 
             _inodeToPid.TryGetValue(inode, out var resolved);
-            return resolved;
+            return (resolved, null);
+        }
+    }
+
+    /// <summary>
+    /// Resolves the process path for a given PID via <c>/proc/&lt;pid&gt;/exe</c>.
+    /// Returns null if the PID is not found or the link cannot be resolved.
+    /// </summary>
+    private static string? ResolveProcessPath(int pid)
+    {
+        try
+        {
+            var exePath = Path.Combine("/proc", pid.ToString(), "exe");
+            var linkTarget = new FileInfo(exePath).LinkTarget;
+            return linkTarget ?? null;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

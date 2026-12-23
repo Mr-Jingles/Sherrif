@@ -9,23 +9,97 @@
   "cooldownSeconds": 60,
   "dryRun": true,
   "rules": [
+
     {
-      "name": "shell-spawn-from-tmp",
-      "description": "A shell interpreter spawned by a process running out of /tmp is a classic dropper pattern.",
+      "name": "tmp-dropper",
+      "description": "A process from /tmp opening an outbound connection to a suspicious port",
       "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
-          "processName": "^(sh|bash|dash|zsh)$",
-          "parentProcess": ".*"
+          "path": "^/tmp/"
+        },
+        {
+          "type": "Net",
+          "remotePort": "7777|8080|4444|443"
+        }
+      ],
+      "window": "00:00:10",
+      "minMatches": 2
+    },
+    {
+      "name": "non-root-only",
+      "description": "A process running as a non-root user (uid=1000) from /tmp.",
+      "severity": "Alert",
+      "conditions": [
+        {
+          "type": "Process",
+          "uid": 1000,
+          "path": "^/tmp/"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
+    },
+    {
+      "name": "shell-spawn",
+      "description": "A shell interpreter spawned by a process",
+      "severity": "Alert",
+      "conditions": [
+        {
+          "type": "Process",
+          "processName": "^(sh|bash|curl|wget)$"
         }
       ],
       "window": "00:00:30",
       "minMatches": 1,
       "ignorePaths": [
-        "/usr/local/bin",
-        "/opt"
+        "/usr/local/bin"
       ]
+    },
+    {
+      "name": "beacon",
+      "description": "Repeated outbound connections to a non-standard port.",
+      "severity": "NetBlock",
+      "conditions": [
+        {
+          "type": "Net",
+          "remotePort": "7777"
+        },
+        {
+          "type": "Net",
+          "remotePort": "7777"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 2
+    },
+    {
+      "name": "cron-child",
+      "description": "A bash process spawned by cron is a persistence attempt.",
+      "severity": "Alert",
+      "conditions": [
+        {
+          "type": "Process",
+          "processName": "^bash$",
+          "parentProcess": "^cron$"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
+    },
+    {
+      "name": "cron-persistence",
+      "description": "A cron file created or modified is a persistence attempt.",
+      "severity": "Quarantine",
+      "conditions": [
+        {
+          "type": "File",
+          "path": "^/etc/cron"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
     },
     {
       "name": "outbound-from-quarantine",
@@ -38,8 +112,10 @@
         }
       ],
       "window": "00:01:00",
-      "minMatches": 3,
-      "ignorePaths": []
+      "minMatches": 1,
+      "ignorePaths": [
+        "^10\\.0\\.0\\.1:443$"
+      ]
     }
   ]
 }

@@ -770,42 +770,28 @@ Check("sink: write failure is logged", LastLogContains("Alert JSONL sink write")
 // ---------------------------------------------------------------------------
 // Part L: known-good programs — these should NOT trigger any rules.
 // Tests the allowlist logic and ensures legitimate tools are not flagged.
+// Rules are loaded from the shipped sherrif.json to verify the default config is sane.
 // ---------------------------------------------------------------------------
 
-SherrifOptions KnownGoodOptions() => new()
+SherrifOptions KnownGoodOptions()
 {
-    PollIntervalMs = 250,
-    DryRun = true,
-    CooldownSeconds = 60,
-    AlertLogPath = tempAlertLog,
-    Rules = new List<BehaviorRule>
+    var configPath = Path.Combine(AppContext.BaseDirectory, "sherrif.json");
+    SherrifOptions? options = null;
+    try
     {
-        new()
-        {
-            Name = "shell-spawn",
-            Severity = Severity.Alert,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 1,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Process, ProcessName = "^(sh|bash)$" }
-            },
-            IgnorePaths = new List<string> { "/usr/local/bin", "/usr/bin" }
-        },
-        new()
-        {
-            Name = "outbound-from-quarantine",
-            Severity = Severity.NetBlock,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 1,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Net, RemotePort = "443|8080|8443", Path = "^/var/lib/sherrif/quarantine" }
-            },
-            IgnorePaths = new List<string> { "/var/lib/apt", "/var/lib/dnf", "/var/lib/pacman", "/var/lib/apk" }
-        }
+        options = JsonSerializer.Deserialize(File.ReadAllText(configPath), SherrifJsonContext.Default.SherrifOptions);
     }
-};
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (Part L: deserialization of sherrif.json failed: {ex.Message})");
+    }
+    if (options == null)
+    {
+        throw new InvalidOperationException("sherrif.json is missing or invalid");
+    }
+    options.AlertLogPath = tempAlertLog;
+    return options;
+}
 
 var lgOptions = KnownGoodOptions();
 var lgEngine = new BehaviorEngine(lgOptions);
@@ -883,76 +869,29 @@ Check("known-good: outbound from /var/lib/apt fires outbound-from-quarantine (ex
 // ---------------------------------------------------------------------------
 // Part M: known malware patterns — these SHOULD trigger appropriate rules.
 // Tests detection coverage against real-world attack behaviors.
+// Rules are loaded from the shipped sherrif.json to verify the default config is sane.
 // ---------------------------------------------------------------------------
 
-SherrifOptions MalwareOptions() => new()
+SherrifOptions MalwareOptions()
 {
-    PollIntervalMs = 250,
-    DryRun = true,
-    CooldownSeconds = 60,
-    AlertLogPath = tempAlertLog,
-    Rules = new List<BehaviorRule>
+    var configPath = Path.Combine(AppContext.BaseDirectory, "sherrif.json");
+    SherrifOptions? options = null;
+    try
     {
-        new()
-        {
-            Name = "tmp-dropper",
-            Description = "Exec from /tmp that opens a network connection",
-            Severity = Severity.Kill,
-            Window = TimeSpan.FromSeconds(10),
-            MinMatches = 2,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Process, Path = "^/tmp/" },
-                new() { Type = EventType.Net }
-            }
-        },
-        new()
-        {
-            Name = "shell-spawn",
-            Severity = Severity.Alert,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 1,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Process, ProcessName = "^(sh|bash)$" }
-            },
-            IgnorePaths = new List<string> { "/usr/local/bin", "/usr/bin" }
-        },
-        new()
-        {
-            Name = "beacon",
-            Severity = Severity.NetBlock,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 2,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Net, RemotePort = "7777" }
-            }
-        },
-        new()
-        {
-            Name = "cron-child",
-            Severity = Severity.Alert,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 1,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Process, ProcessName = "^bash$", ParentProcess = "^cron$" }
-            }
-        },
-        new()
-        {
-            Name = "non-root-only",
-            Severity = Severity.Alert,
-            Window = TimeSpan.FromSeconds(30),
-            MinMatches = 1,
-            Conditions = new List<Condition>
-            {
-                new() { Type = EventType.Process, Uid = 1000 }
-            }
-        }
+        options = JsonSerializer.Deserialize(File.ReadAllText(configPath), SherrifJsonContext.Default.SherrifOptions);
     }
-};
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (Part M: deserialization of sherrif.json failed: {ex.Message})");
+    }
+    if (options == null)
+    {
+        throw new InvalidOperationException("sherrif.json is missing or invalid");
+    }
+    options.AlertLogPath = tempAlertLog;
+    Console.WriteLine($"  (Part M: loaded {options.Rules.Count} rules: {string.Join(", ", options.Rules.Select(r => r.Name))})");
+    return options;
+}
 
 var m0 = DateTime.UtcNow;
 
