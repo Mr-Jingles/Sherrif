@@ -962,7 +962,7 @@ var m0 = DateTime.UtcNow;
     var netEvent = new NetEvent(2001, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", m0.AddSeconds(1));
     var netAlerts = engine.Process(netEvent, m0.AddSeconds(1));
     Check("malware M1: dropper + net within window fires tmp-dropper", netAlerts.Count == 1 && netAlerts[0].RuleName == "tmp-dropper");
-    Check("malware M1: tmp-dropper has Kill severity", netAlerts[0].Severity == Severity.Kill);
+    Check("malware M1: tmp-dropper has Kill severity", netAlerts.Count > 0 ? netAlerts[0].Severity == Severity.Kill : false);
 }
 
 // M2: cron persistence — bash spawned by cron should fire cron-child
@@ -984,7 +984,7 @@ var m0 = DateTime.UtcNow;
     var conn2 = new NetEvent(2003, "10.0.0.9:50001", "198.51.100.7", 7777, "SYN-SENT", m0.AddSeconds(2));
     var conn2Alerts = engine.Process(conn2, m0.AddSeconds(2));
     Check("malware M3: second beacon hit fires beacon rule", conn2Alerts.Count == 1 && conn2Alerts[0].RuleName == "beacon");
-    Check("malware M3: beacon has NetBlock severity", conn2Alerts[0].Severity == Severity.NetBlock);
+    Check("malware M3: beacon has NetBlock severity", conn2Alerts.Count > 0 ? conn2Alerts[0].Severity == Severity.NetBlock : false);
 }
 
 // M4: credential theft — curl/wget to suspicious endpoints
