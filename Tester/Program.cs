@@ -889,7 +889,6 @@ SherrifOptions MalwareOptions()
         throw new InvalidOperationException("sherrif.json is missing or invalid");
     }
     options.AlertLogPath = tempAlertLog;
-    Console.WriteLine($"  (Part M: loaded {options.Rules.Count} rules: {string.Join(", ", options.Rules.Select(r => r.Name))})");
     return options;
 }
 
