@@ -21,6 +21,19 @@ bool LastLogContains(string fragment)
     return false;
 }
 
+int CountLogsContaining(string fragment)
+{
+    lock (logLock)
+    {
+        var count = 0;
+        foreach (var line in capturedLogs)
+        {
+            if (line.Contains(fragment, StringComparison.Ordinal)) count++;
+        }
+        return count;
+    }
+}
+
 var failures = 0;
 
 void Check(string name, bool condition)
@@ -446,6 +459,229 @@ await s2Service.StopAsync(s2StopCts.Token);
 s2Service.Dispose();
 
 // ---------------------------------------------------------------------------
+// Part G: scenario 3 — beacon → NetBlock. A scripted burst of SYN-SENT
+// connections to a non-standard port drives the REAL engine + response
+// pipeline. The rule fires with severity NetBlock; the response inserts an
+// iptables DROP rule. A fake runner records the exact iptables invocation so
+// no real firewall is touched on this host.
+// ---------------------------------------------------------------------------
+
+SherrifOptions BeaconOptions(bool dryRun) => new()
+{
+    PollIntervalMs = 250,
+    DryRun = dryRun,
+    CooldownSeconds = 60,
+    Rules = new List<BehaviorRule>
+    {
+        new()
+        {
+            Name = "beacon",
+            Description = "Repeated outbound connections to a non-standard port.",
+            Severity = Severity.NetBlock,
+            Window = TimeSpan.FromSeconds(30),
+            MinMatches = 2,
+            Conditions = new List<Condition>
+            {
+                new() { Type = EventType.Net, RemotePort = "7777" }
+            }
+        }
+    }
+};
+
+var s3Options = BeaconOptions(dryRun: false);
+var s3Source = new ScriptedEventSource(
+    gapMs: 50,
+    new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow),
+    new NetEvent(4242, "10.0.0.5:41001", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow));
+
+var s3Killer = new RecordingKiller();
+var s3Runner = new RecordingCommandRunner();
+var s3Service = new HostService(
+    Options.Create(s3Options),
+    sources: new IEventSource[] { s3Source },
+    response: new ResponseService(s3Killer, s3Runner, s3Options));
+
+var s3StartCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+var s3StopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await s3Service.StartAsync(s3StartCts.Token);
+
+// Let the scripted events flow through engine → dispatch (detached task).
+await Task.Delay(400);
+
+Check("scenario3: alert was raised through the pipeline", LastLogContains("ALERT rule=beacon"));
+Check("scenario3: netblock was dispatched (iptables -I INPUT recorded)",
+    s3Runner.Invocations.Any(i => i.FileName == "iptables" &&
+        i.Args.Count == 10 &&
+        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
+        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[4] == "-m" && i.Args[5] == "comment" &&
+        i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
+        i.Args[8] == "-j" && i.Args[9] == "DROP"));
+Check("scenario3: no kill was attempted", s3Killer.Calls.Count == 0);
+
+await s3Service.StopAsync(s3StopCts.Token);
+s3Service.Dispose();
+
+// Scenario 3, dry-run variant: the alert is logged, the action is logged
+// instead of executed, and the runner is never called.
+var s3DryOptions = BeaconOptions(dryRun: true);
+var s3DrySource = new ScriptedEventSource(
+    gapMs: 50,
+    new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow),
+    new NetEvent(4242, "10.0.0.5:41001", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow));
+
+var s3DryKiller = new RecordingKiller();
+var s3DryRunner = new RecordingCommandRunner();
+var s3DryService = new HostService(
+    Options.Create(s3DryOptions),
+    sources: new IEventSource[] { s3DrySource },
+    response: new ResponseService(s3DryKiller, s3DryRunner, s3DryOptions));
+
+var s3DryStartCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+var s3DryStopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await s3DryService.StartAsync(s3DryStartCts.Token);
+
+await Task.Delay(400);
+
+Check("scenario3-dry: alert was raised through the pipeline", LastLogContains("ALERT rule=beacon"));
+Check("scenario3-dry: netblock was logged instead of executed", LastLogContains("[dry-run] Would netblock 203.0.113.9"));
+Check("scenario3-dry: no iptables invocation was made", s3DryRunner.Invocations.Count == 0);
+Check("scenario3-dry: no kill was attempted", s3DryKiller.Calls.Count == 0);
+
+await s3DryService.StopAsync(s3DryStopCts.Token);
+s3DryService.Dispose();
+
+// ---------------------------------------------------------------------------
+// Part H: scenario 4 — cooldown end-to-end. Two identical beacon bursts for
+// the same remote endpoint within the cooldown window: the first fires and
+// is netblocked, the second is suppressed (no second alert, no second
+// iptables insert).
+// ---------------------------------------------------------------------------
+
+var s4Options = BeaconOptions(dryRun: false);
+var s4Source = new ScriptedEventSource(
+    gapMs: 50,
+    new NetEvent(4242, "10.0.0.5:41000", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow),
+    new NetEvent(4242, "10.0.0.5:41001", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow),
+    new NetEvent(4242, "10.0.0.5:41002", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow),
+    new NetEvent(4242, "10.0.0.5:41003", "203.0.113.9", 7777, "SYN-SENT", DateTime.UtcNow));
+
+var s4Killer = new RecordingKiller();
+var s4Runner = new RecordingCommandRunner();
+var s4Service = new HostService(
+    Options.Create(s4Options),
+    sources: new IEventSource[] { s4Source },
+    response: new ResponseService(s4Killer, s4Runner, s4Options));
+
+var s4StartCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+var s4StopCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+var s4AlertsBefore = CountLogsContaining("ALERT rule=beacon"); // Part G already logged some
+await s4Service.StartAsync(s4StartCts.Token);
+
+await Task.Delay(400);
+
+Check("scenario4: first burst fired exactly once", CountLogsContaining("ALERT rule=beacon") == s4AlertsBefore + 1);
+Check("scenario4: second burst within cooldown was suppressed (one iptables insert)",
+    s4Runner.Invocations.Count(i => i.FileName == "iptables" && i.Args.Count > 0 && i.Args[0] == "-I") == 1);
+Check("scenario4: no rule was removed", s4Runner.Invocations.All(i => i.Args.Count == 0 || i.Args[0] != "-D"));
+Check("scenario4: no kill was attempted", s4Killer.Calls.Count == 0);
+
+await s4Service.StopAsync(s4StopCts.Token);
+s4Service.Dispose();
+
+// ---------------------------------------------------------------------------
+// Part I: IptablesService — direct checks of the jail/unjail/list state
+// machine, driven by a runner that returns canned `iptables -S INPUT` output
+// (so IsJailed/GetJailedIps see a consistent chain state across calls).
+// ---------------------------------------------------------------------------
+
+var iptRunner = new CannedCommandRunner();
+var ipt = new IptablesService(iptRunner);
+
+var jailOk = await ipt.JailAsync("203.0.113.9");
+Check("iptables: JailAsync inserts a sherrif:-commented DROP rule",
+    jailOk && iptRunner.Invocations.Any(i => i.FileName == "iptables" &&
+        i.Args.Count == 10 &&
+        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
+        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[4] == "-m" && i.Args[5] == "comment" &&
+        i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
+        i.Args[8] == "-j" && i.Args[9] == "DROP"));
+
+// Simulate the chain now carrying the rule: a second JailAsync must be a no-op.
+iptRunner.ListOutput = "iptables: Chain INPUT (policy ACCEPT)\n" +
+    "-A INPUT -s 203.0.113.9/32 -m comment --comment sherrif:203.0.113.9 -j DROP\n";
+Check("iptables: IsJailedAsync sees the sherrif: rule", await ipt.IsJailedAsync("203.0.113.9"));
+var insertsBefore = iptRunner.Invocations.Count(i => i.Args.Count > 0 && i.Args[0] == "-I");
+var alreadyJailed = await ipt.JailAsync("203.0.113.9");
+Check("iptables: second JailAsync is a no-op (already jailed)",
+    !alreadyJailed && iptRunner.Invocations.Count(i => i.Args.Count > 0 && i.Args[0] == "-I") == insertsBefore);
+
+// Unjail removes the rule (looping while the canned chain still shows it).
+var unjailOk = await ipt.UnjailAsync("203.0.113.9");
+Check("iptables: UnjailAsync removes the sherrif: rule",
+    unjailOk && iptRunner.Invocations.Any(i => i.FileName == "iptables" &&
+        i.Args.Count == 10 &&
+        i.Args[0] == "-D" && i.Args[1] == "INPUT" &&
+        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[4] == "-m" && i.Args[5] == "comment" &&
+        i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
+        i.Args[8] == "-j" && i.Args[9] == "DROP"));
+
+// GetJailedIps parses both v4 and v6 chains and ignores foreign rules.
+iptRunner.ListOutput = "iptables: Chain INPUT (policy ACCEPT)\n" +
+    "-A INPUT -s 198.51.100.7/32 -m comment --comment sherrif:198.51.100.7 -j DROP\n" +
+    "-A INPUT -s 192.0.2.10/32 -m comment --comment other-tool -j DROP\n";
+iptRunner.ListOutput6 = "ip6tables: Chain INPUT (policy ACCEPT)\n" +
+    "-A INPUT -s 2001:db8::5/128 -m comment --comment sherrif:2001:db8::5 -j DROP\n";
+var jailed = await ipt.GetJailedIpsAsync();
+Check("iptables: GetJailedIpsAsync lists sherrif: rules from v4 + v6 chains",
+    jailed.Count == 2 && jailed.Contains("198.51.100.7") && jailed.Contains("2001:db8::5"));
+Check("iptables: foreign (non-sherrif) rules are ignored", !jailed.Contains("192.0.2.10"));
+
+// IPv6 addresses go through ip6tables.
+var v6Runner = new CannedCommandRunner();
+var v6Ipt = new IptablesService(v6Runner);
+var v6Ok = await v6Ipt.JailAsync("2001:db8::5");
+Check("iptables: IPv6 jail uses ip6tables",
+    v6Ok && v6Runner.Invocations.Any(i => i.FileName == "ip6tables" &&
+        i.Args.Count == 10 &&
+        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
+        i.Args[2] == "-s" && i.Args[3] == "2001:db8::5" &&
+        i.Args[6] == "--comment" && i.Args[7] == "sherrif:2001:db8::5" &&
+        i.Args[8] == "-j" && i.Args[9] == "DROP"));
+
+// ---------------------------------------------------------------------------
+// Part J: NetworkMonitorService — /proc/net/tcp{,6} line parsing (the same
+// parser the poll loop uses; exercised via the test seam on this host).
+// ---------------------------------------------------------------------------
+
+var header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+var v4Line = "   0: 0100007F:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0";
+var v4Conn = "   1: 0100007F:9C3E 090D000B:1E24 01 00000000:00000000 00:00000000 00000000  1000        0 67890 1 0000000000000000 20 4 28 10 -1";
+var v6Line = "   2: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 11111 1 0000000000000000 100 0 0 10 0";
+var v6Conn = "   3: 00000000000000000000000001000000:9C3E B80D0120000000000000000005000000:1E24 01 00000000:00000000 00:00000000 00000000  1000        0 22222 1 0000000000000000 20 4 28 10 -1";
+
+Check("monitor: header line is skipped", NetworkMonitorService.ParseLine(header) is null);
+Check("monitor: malformed line is skipped", NetworkMonitorService.ParseLine("garbage line") is null);
+
+var parsedV4 = NetworkMonitorService.ParseLine(v4Line);
+Check("monitor: v4 line parses (inode, local, state)",
+    parsedV4 is not null && parsedV4.Value.Inode == 12345 && parsedV4.Value.LocalIp == "127.0.0.1" && parsedV4.Value.State == "0A");
+
+var parsedConn = NetworkMonitorService.ParseLine(v4Conn);
+Check("monitor: v4 connection parses (remote ip + port)",
+    parsedConn is not null && parsedConn.Value.RemoteIp == "11.0.13.9" && parsedConn.Value.RemotePort == 7716 && parsedConn.Value.State == "01");
+
+var parsedV6 = NetworkMonitorService.ParseLine(v6Line);
+Check("monitor: v6 line parses (loopback + inode)",
+    parsedV6 is not null && parsedV6.Value.LocalIp == "::1" && parsedV6.Value.Inode == 11111);
+
+var parsedV6Conn = NetworkMonitorService.ParseLine(v6Conn);
+Check("monitor: v6 connection parses (remote ip + port)",
+    parsedV6Conn is not null && parsedV6Conn.Value.RemoteIp == "2001:db8::5" && parsedV6Conn.Value.RemotePort == 7716);
+
+// ---------------------------------------------------------------------------
 Console.WriteLine();
 if (failures == 0)
 {
@@ -515,6 +751,37 @@ internal sealed class RecordingCommandRunner : ICommandRunner
     public Task<CommandResult> RunAsync(string fileName, IEnumerable<string> arguments, bool supressOutput = false, CancellationToken cancellationToken = default)
     {
         Invocations.Add((fileName, arguments.ToList()));
+        return Task.FromResult(new CommandResult(0, string.Empty, string.Empty));
+    }
+}
+
+/// <summary>
+/// Like <see cref="RecordingCommandRunner"/> but also returns canned
+/// `iptables -S INPUT` / `ip6tables -S INPUT` output, so the IptablesService
+/// state checks (IsJailed / GetJailedIps) see a consistent chain state across
+/// calls.
+/// </summary>
+internal sealed class CannedCommandRunner : ICommandRunner
+{
+    public List<(string FileName, List<string> Args)> Invocations { get; } = new();
+
+    /// <summary>Stdout returned for `iptables -S INPUT`.</summary>
+    public string ListOutput { get; set; } = string.Empty;
+
+    /// <summary>Stdout returned for `ip6tables -S INPUT`.</summary>
+    public string ListOutput6 { get; set; } = string.Empty;
+
+    public Task<CommandResult> RunAsync(string fileName, IEnumerable<string> arguments, bool supressOutput = false, CancellationToken cancellationToken = default)
+    {
+        var args = arguments.ToList();
+        Invocations.Add((fileName, args));
+
+        if (args.Count >= 2 && args[0] == "-S" && args[1] == "INPUT")
+        {
+            var output = fileName == "ip6tables" ? ListOutput6 : ListOutput;
+            return Task.FromResult(new CommandResult(0, output, string.Empty));
+        }
+
         return Task.FromResult(new CommandResult(0, string.Empty, string.Empty));
     }
 }

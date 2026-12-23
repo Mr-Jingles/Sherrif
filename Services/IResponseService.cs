@@ -19,6 +19,12 @@ public interface IResponseService
     /// </summary>
     Task<bool> QuarantineAsync(string path, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Blocks <paramref name="ip"/> with iptables (Jailer's IptablesService pattern:
+    /// a <c>sherrif:&lt;ip&gt;</c>-commented DROP rule inserted at the top of the chain).
+    /// </summary>
+    Task<bool> NetBlockAsync(string ip, CancellationToken cancellationToken = default);
+
     /// <summary>Records an alert (structured log line; JSONL sink lands in Phase 5).</summary>
     Task AlertAsync(Alert alert, CancellationToken cancellationToken = default);
 }
@@ -34,6 +40,7 @@ public sealed class ResponseService : IResponseService
     private readonly IProcessKiller _killer;
     private readonly ICommandRunner _runner;
     private readonly SherrifOptions _options;
+    private readonly IIptablesService _iptables;
     private readonly ILogger _logger = Log.ForContext<ResponseService>();
 
     public ResponseService(IProcessKiller killer, ICommandRunner runner, SherrifOptions options)
@@ -41,6 +48,9 @@ public sealed class ResponseService : IResponseService
         _killer = killer ?? throw new ArgumentNullException(nameof(killer));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        // NetBlock goes through the same ICommandRunner seam (Jailer's
+        // IptablesService shape), so the Tester's recording runner captures it.
+        _iptables = new IptablesService(runner);
     }
 
     public async Task<bool> KillAsync(int pid, CancellationToken cancellationToken = default)
@@ -119,6 +129,38 @@ public sealed class ResponseService : IResponseService
         catch (Exception ex)
         {
             _logger.Error("Quarantine of {0} failed: {1}", path, ex.Message);
+            return false;
+        }
+    }
+
+    public async Task<bool> NetBlockAsync(string ip, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ip);
+
+        if (_options.DryRun)
+        {
+            _logger.Information("[dry-run] Would netblock {0}.", ip);
+            return true;
+        }
+
+        try
+        {
+            // JailAsync is idempotent (it checks the chain first) and only ever
+            // touches rules carrying the sherrif: comment prefix.
+            var ok = await _iptables.JailAsync(ip, cancellationToken).ConfigureAwait(false);
+            if (!ok)
+            {
+                _logger.Error("NetBlock of {0} failed.", ip);
+            }
+            return ok;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("NetBlock of {0} failed: {1}", ip, ex.Message);
             return false;
         }
     }

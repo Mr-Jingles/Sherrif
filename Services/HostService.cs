@@ -50,7 +50,7 @@ public sealed class HostService : IHostedService, IDisposable
         {
             _sources.Add(new ProcessMonitorService(_options));
             _sources.Add(new FileWatchService(_options));
-            // Phase 4: _sources.Add(new NetworkMonitorService(_options));
+            _sources.Add(new NetworkMonitorService(_options));
         }
 
         foreach (var source in _sources)
@@ -83,7 +83,7 @@ public sealed class HostService : IHostedService, IDisposable
                             int? killPid = evt switch
                             {
                                 ProcessEvent p => p.Pid,
-                                NetEvent n when n.Pid.HasValue => n.Pid.Value,
+                                NetEvent netevent when netevent.Pid.HasValue => netevent.Pid.Value,
                                 _ => null
                             };
 
@@ -117,8 +117,20 @@ public sealed class HostService : IHostedService, IDisposable
                         case Severity.Alert:
                             break; // alert already logged
 
+                        case Severity.NetBlock:
+                            string? blockIp = evt is NetEvent n ? n.RemoteAddr : null;
+
+                            if (blockIp is not null)
+                            {
+                                await _response.NetBlockAsync(blockIp).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                _logger.Warning("Rule {0} fired with severity NetBlock but the event carries no remote address.", alert.RuleName);
+                            }
+                            break;
+
                         default:
-                            // NetBlock (Phase 4) dispatch lands with that action.
                             _logger.Warning("No response action implemented yet for severity {0}.", alert.Severity);
                             break;
                     }

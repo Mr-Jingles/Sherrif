@@ -3,20 +3,20 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10-blue.svg)](https://dotnet.microsoft.com/download/dotnet/10)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Sherrif** is a small, single-binary, behavior-based anti-malware service for Linux. Instead of matching known signatures, it watches what processes *do* — where they run from, what they spawn, what they touch on disk, where they connect to — and correlates those behaviors against rules you define. When a rule fires it takes a response: kill the process, quarantine the file, or (planned) block the network.
+**Sherrif** is a small, single-binary, behavior-based anti-malware service for Linux. Instead of matching known signatures, it watches what processes *do* — where they run from, what they spawn, what they touch on disk, where they connect to — and correlates those behaviors against rules you define. When a rule fires it takes a response: kill the process, quarantine the file, or block the network.
 
-The goal is to keep the behavior of a host intrusion-prevention tool while dropping its weight — no eBPF toolchain, no agent framework, no signature database, no configuration sprawl. Sherrif is one trimmed, self-contained .NET 10 binary that runs as a systemd service on Linux and depends on nothing but `libc` (for `kill(2)` and `inotify`) and, for the quarantine action, `mv`/`chmod`.
+The goal is to keep the behavior of a host intrusion-prevention tool while dropping its weight — no eBPF toolchain, no agent framework, no signature database, no configuration sprawl. Sherrif is one trimmed, self-contained .NET 10 binary that runs as a systemd service on Linux and depends on nothing but `libc` (for `kill(2)` and `inotify`), `mv`/`chmod` (for the quarantine action), and `iptables`/`ip6tables` (for the network-block action).
 
 ## How it works
 
 - **Rules** are defined in a single JSON file (`sherrif.json`). Each rule names a set of **conditions** (process, file, or network), a **correlation window**, a **minimum match count**, an optional **allowlist** of paths to ignore, and a **severity** that decides the response.
-- **Event sources** feed the engine. `ProcessMonitorService` polls `/proc` every `pollIntervalMs` (default 250 ms) and emits a `ProcessEvent` for each newly observed PID (name, path, parent, uid, args). `FileWatchService` uses `inotify` (libc P/Invoke) on the configured `watchPaths` and emits a `FileEvent` the moment a file is created, modified, or moved. A `NetworkMonitorService` (Phase 4) will emit `NetEvent`s from `/proc/net/tcp{,6}`.
+- **Event sources** feed the engine. `ProcessMonitorService` polls `/proc` every `pollIntervalMs` (default 250 ms) and emits a `ProcessEvent` for each newly observed PID (name, path, parent, uid, args). `FileWatchService` uses `inotify` (libc P/Invoke) on the configured `watchPaths` and emits a `FileEvent` the moment a file is created, modified, or moved. `NetworkMonitorService` polls `/proc/net/tcp{,6}` and emits a `NetEvent` for each newly observed socket in `ESTABLISHED`/`SYN-SENT` state, resolving the owning PID by matching the socket's inode against `/proc/<pid>/fd` symlinks (cached).
 - **BehaviorEngine** is the "behavior" brain: a pure, synchronous, reflection-free class. An event *satisfies* a condition when the condition's type matches the event kind and every set field matches. Satisfying events accumulate in a **per-target sliding window**; the rule fires when *every* condition has been satisfied by at least one event in the window **and** the window holds at least `minMatches` events. Multi-condition rules therefore correlate across events from the *same* target (e.g. a process exec'd from `/tmp` **plus** a network connection from that same PID within the window) — not across unrelated processes.
 - **Responses** are dispatched by `HostService` when a rule fires, chosen by the rule's severity:
   - `Kill` — `kill(2)` SIGTERM, then SIGKILL after a 2 s grace period (requires `CAP_KILL`).
   - `Quarantine` — `mv` the file under `quarantineDir/<timestamp>/` and `chmod 000` it, preserving evidence.
   - `Alert` — a structured log line (a JSONL sink lands in Phase 5).
-  - `NetBlock` — `iptables` (Phase 4, not yet implemented).
+  - `NetBlock` — `IptablesService` inserts a `sherrif:`-commented `DROP` rule for the remote address at the head of the `INPUT` chain (`iptables` for IPv4, `ip6tables` for IPv6). Rules are idempotent (a second jail of the same address is a no-op) and only Sherrif's own `sherrif:`-commented rules are ever touched.
 - **Cooldown** is per-rule and per-target (`cooldownSeconds`, default 60 s) so one bad process cannot spam responses.
 - **Dry-run** (`dryRun: true`, the shipped default) logs every action instead of executing it, which is what makes rollout safe.
 
@@ -42,6 +42,17 @@ The goal is to keep the behavior of a host intrusion-prevention tool while dropp
       "window": "00:00:30",
       "minMatches": 1,
       "ignorePaths": ["/usr/local/bin", "/opt"]
+    },
+    {
+      "name": "outbound-from-quarantine",
+      "description": "A quarantined or /tmp-resident process opening an outbound connection.",
+      "severity": "NetBlock",
+      "conditions": [
+        { "type": "Net", "remotePort": "443,8080,8443" }
+      ],
+      "window": "00:01:00",
+      "minMatches": 3,
+      "ignorePaths": []
     }
   ]
 }
@@ -129,12 +140,17 @@ Loading configuration from /opt/sherrif/sherrif.json
 
 <ResponseService>: ALERT rule=... severity=Quarantine — ... :: path=/tmp/payload
 <ResponseService>: [dry-run] Would quarantine /tmp/payload.
+
+# ... after a beacon to a remote port is detected ...
+
+<ResponseService>: ALERT rule=outbound-from-quarantine severity=NetBlock — A quarantined or /tmp-resident process opening an outbound connection. :: pid=4242 192.0.2.10:51234 -> 198.51.100.7:443 (ESTABLISHED)
+<ResponseService>: [dry-run] Would netblock 198.51.100.7.
 ```
 
 ## Limitations
 
 - **Polling-based process monitor.** The `/proc` poller can miss processes that live for less than `pollIntervalMs`; the `inotify` file watcher is the safety net for sub-250 ms droppers. An eBPF/auditd source can be added later behind the same `IEventSource` interface without touching the engine.
-- **Network monitoring not yet implemented.** `NetworkMonitorService` and the `NetBlock` response are Phase 4; until then `Net` conditions and `NetBlock` severity are not active.
+- **Network monitoring is poll-based and best-effort.** `NetworkMonitorService` reads `/proc/net/tcp{,6}` every `pollIntervalMs`; a socket that opens and closes within one interval is missed, and PID resolution depends on the owning process still holding the fd. `NetBlock` blocks the *remote address* in the `INPUT` chain (inbound direction) — it stops the connection, not the outbound request.
 - **No persistent state.** Windows, cooldowns, and the process tree live in memory; a restart resets them.
 - **Alert sink is log-only.** The JSONL alert sink (`/var/log/sherrif/alerts.jsonl`) lands in Phase 5.
 - **One process per host.** There is no clustering, web UI, or remote management — it is deliberately just the behavior loop.
@@ -148,7 +164,7 @@ dotnet run --project Tester
 # ALL TESTS PASSED
 ```
 
-It covers configuration deserialization (source-generated, trim-safe), `HostService` boot/shutdown, the `BehaviorEngine` (multi-condition correlation, per-target cooldown, `minMatches`, allowlist, parent-process and uid matching, window expiry), the response actions (dry-run vs. live kill and quarantine, with a recording killer and command runner), and two end-to-end scenarios (dropper → Kill, file drop → Quarantine) driven through the real pipeline with a scripted event source.
+It covers configuration deserialization (source-generated, trim-safe), `HostService` boot/shutdown, the `BehaviorEngine` (multi-condition correlation, per-target cooldown, `minMatches`, allowlist, parent-process and uid matching, window expiry), the response actions (dry-run vs. live kill, quarantine, and netblock, with a recording killer and command runner), four end-to-end scenarios (dropper → Kill, file drop → Quarantine, beacon → NetBlock, and cooldown suppression of a repeat beacon) driven through the real pipeline with a scripted event source, direct `IptablesService` checks (jail/unjail/idempotency/`sherrif:`-rule listing for IPv4 and IPv6), and the `NetworkMonitorService` `/proc/net/tcp{,6}` line parser (header, malformed, IPv4, and IPv6 rows).
 
 ## AI Assistant Config
 
