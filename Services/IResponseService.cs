@@ -225,6 +225,7 @@ public sealed class ResponseService : IResponseService
             alert.Detail);
 
         RateLimitAlert(alert);
+        AppendAlertJsonLine(alert);
         return Task.CompletedTask;
     }
 
