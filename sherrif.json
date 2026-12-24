@@ -128,7 +128,7 @@
     {
       "name": "cron-child",
       "description": "A bash process spawned by cron with suspicious characteristics (malicious persistence attempt).",
-      "severity": "Quarantine",
+      "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
