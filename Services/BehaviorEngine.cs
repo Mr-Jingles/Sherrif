@@ -19,11 +19,18 @@ namespace Sherrif.Services;
 ///    (<c>options.CooldownSeconds</c>) so one bad process cannot spam responses.
 ///  * Events whose path matches any of the rule's <c>IgnorePaths</c> are
 ///    invisible to the rule (allowlist).
+///
+/// Thread safety (report fix #3): each <see cref="RuleState"/> guards its own
+/// mutable state with its own lock, so concurrent events only contend on the
+/// rules they actually touch — not on a single engine-wide gate. The
+/// <c>_states</c> dictionary is populated once in the constructor and never
+/// mutated afterwards, so iterating it in <see cref="Process"/> needs no lock.
+/// Rules are processed one at a time (each lock is released before the next is
+/// taken), so there is no lock-ordering / deadlock risk.
 /// </summary>
 public sealed class BehaviorEngine
 {
     private readonly SherrifOptions _options;
-    private readonly object _gate = new();
     private readonly Dictionary<string, RuleState> _states = new(StringComparer.Ordinal);
 
     public BehaviorEngine(SherrifOptions options)
@@ -49,14 +56,13 @@ public sealed class BehaviorEngine
         var now = nowUtc ?? DateTime.UtcNow;
         var fired = new List<Alert>();
 
-        lock (_gate)
+        // No engine-wide lock: each RuleState locks itself (see class doc).
+        // The dictionary is immutable after construction, so this is safe.
+        foreach (var state in _states.Values)
         {
-            foreach (var state in _states.Values)
+            if (state.TryProcess(evt, now, _options.CooldownSeconds, out var alert))
             {
-                if (state.TryProcess(evt, now, _options.CooldownSeconds, out var alert))
-                {
-                    fired.Add(alert!);
-                }
+                fired.Add(alert!);
             }
         }
 
@@ -156,8 +162,9 @@ internal sealed class CompiledCondition
 
 /// <summary>
 /// Mutable per-rule matching state: a sliding window of satisfied events and a
-/// cooldown table, both keyed per target. Not thread-safe on its own — all
-/// access is guarded by the engine's gate.
+/// cooldown table, both keyed per target. Thread-safe: all access to the
+/// mutable fields below is guarded by this rule's own <c>_gate</c> (report
+/// fix #3) — the engine no longer serializes every rule behind one lock.
 ///
 /// The window is per-target on purpose: a multi-condition rule (e.g. "process
 /// from /tmp" + "network") must correlate events from the SAME target (one pid),
@@ -165,11 +172,23 @@ internal sealed class CompiledCondition
 /// </summary>
 internal sealed class RuleState
 {
+    private readonly object _gate = new();
     private readonly BehaviorRule _rule;
     private readonly List<CompiledCondition> _conditions;
     private readonly long _fullMask;
     private readonly Dictionary<string, Queue<(DateTime Ts, long SatisfiedMask)>> _windows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _cooldownUntil = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Hard cap on the per-target window (report: "window sliding — use a
+    /// circular buffer with a fixed max size"). The time-based slide already
+    /// drops entries older than <c>rule.Window</c>; this cap additionally
+    /// bounds memory if a single target emits a burst of events faster than
+    /// they age out. When the cap is hit the oldest entry is dropped, so the
+    /// window always holds the most recent <see cref="MaxWindowEntries"/>
+    /// satisfying events for the target.
+    /// </summary>
+    private const int MaxWindowEntries = 4096;
 
     public RuleState(BehaviorRule rule)
     {
@@ -188,84 +207,98 @@ internal sealed class RuleState
     /// <summary>
     /// Advances the rule with one event. Returns true (and sets <paramref name="alert"/>)
     /// when the rule fired and is not on cooldown for the event's target.
+    /// Thread-safe: the whole body runs under this rule's <c>_gate</c>.
     /// </summary>
     public bool TryProcess(SherrifEvent evt, DateTime now, int cooldownSeconds, out Alert? alert)
     {
-        alert = null;
-
-        // Allowlist first: an ignored path is invisible to this rule.
-        if (IsIgnored(evt))
+        lock (_gate)
         {
-            return false;
-        }
+            alert = null;
 
-        var satisfied = 0L;
-        for (var i = 0; i < _conditions.Count; i++)
-        {
-            if (_conditions[i].Matches(evt))
+            // Allowlist first: an ignored path is invisible to this rule.
+            if (IsIgnored(evt))
             {
-                satisfied |= 1L << i;
+                return false;
             }
+
+            var satisfied = 0L;
+            for (var i = 0; i < _conditions.Count; i++)
+            {
+                if (_conditions[i].Matches(evt))
+                {
+                    satisfied |= 1L << i;
+                }
+            }
+
+            if (satisfied == 0L)
+            {
+                return false; // event is irrelevant to this rule; do not touch the window
+            }
+
+            var target = TargetFor(evt);
+
+            // Per-target window: only this target's events count toward the rule.
+            if (!_windows.TryGetValue(target, out var window))
+            {
+                window = new Queue<(DateTime Ts, long SatisfiedMask)>();
+                _windows[target] = window;
+            }
+
+            window.Enqueue((now, satisfied));
+
+            // Slide the window: drop entries older than rule.Window.
+            var cutoff = now - _rule.Window;
+            while (window.Count > 0 && window.Peek().Ts < cutoff)
+            {
+                window.Dequeue();
+            }
+
+            // Cap the window at a fixed max size (report: "circular buffer with
+            // a fixed max size"). The time-based slide above already drops aged
+            // entries; this additionally bounds memory if a single target emits
+            // a burst of events faster than they age out. Oldest entries beyond
+            // the cap are dropped, so the window keeps the most recent ones.
+            while (window.Count > MaxWindowEntries)
+            {
+                window.Dequeue();
+            }
+
+            var union = 0L;
+            foreach (var entry in window)
+            {
+                union |= entry.SatisfiedMask;
+            }
+
+            if (union != _fullMask || window.Count < _rule.MinMatches)
+            {
+                return false;
+            }
+
+            if (cooldownSeconds > 0 &&
+                _cooldownUntil.TryGetValue(target, out var until) &&
+                now < until)
+            {
+                return false; // on cooldown for this target
+            }
+
+            if (cooldownSeconds > 0)
+            {
+                _cooldownUntil[target] = now + TimeSpan.FromSeconds(cooldownSeconds);
+            }
+
+            alert = new Alert(
+                _rule.Name,
+                _rule.Severity,
+                _rule.Description,
+                now,
+                DetailFor(evt));
+
+            // Reset this target's window so the same evidence cannot re-fire
+            // immediately; the cooldown table suppresses repeats for the target.
+            window.Clear();
+
+            return true;
         }
-
-        if (satisfied == 0L)
-        {
-            return false; // event is irrelevant to this rule; do not touch the window
-        }
-
-        var target = TargetFor(evt);
-
-        // Per-target window: only this target's events count toward the rule.
-        if (!_windows.TryGetValue(target, out var window))
-        {
-            window = new Queue<(DateTime Ts, long SatisfiedMask)>();
-            _windows[target] = window;
-        }
-
-        window.Enqueue((now, satisfied));
-
-        // Slide the window: drop entries older than rule.Window.
-        var cutoff = now - _rule.Window;
-        while (window.Count > 0 && window.Peek().Ts < cutoff)
-        {
-            window.Dequeue();
-        }
-
-        var union = 0L;
-        foreach (var entry in window)
-        {
-            union |= entry.SatisfiedMask;
-        }
-
-        if (union != _fullMask || window.Count < _rule.MinMatches)
-        {
-            return false;
-        }
-
-        if (cooldownSeconds > 0 &&
-            _cooldownUntil.TryGetValue(target, out var until) &&
-            now < until)
-        {
-            return false; // on cooldown for this target
-        }
-
-        if (cooldownSeconds > 0)
-        {
-            _cooldownUntil[target] = now + TimeSpan.FromSeconds(cooldownSeconds);
-        }
-
-        alert = new Alert(
-            _rule.Name,
-            _rule.Severity,
-            _rule.Description,
-            now,
-            DetailFor(evt));
-
-        // Reset this target's window so the same evidence cannot re-fire
-        // immediately; the cooldown table suppresses repeats for the target.
-        window.Clear();
-
-        return true;
     }
 
     private bool IsIgnored(SherrifEvent evt)

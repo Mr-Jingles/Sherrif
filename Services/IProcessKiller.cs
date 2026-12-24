@@ -7,19 +7,33 @@ namespace Sherrif.Services;
 public interface IProcessKiller
 {
     /// <summary>
-    /// Sends SIGTERM to <paramref name="pid"/>, waits up to <paramref name="gracePeriod"/>,
-    /// then escalates to SIGKILL. Returns true if the signal(s) were delivered.
+    /// Sends SIGTERM to <paramref name="pid"/>, then waits (polling for exit)
+    /// up to <paramref name="gracePeriod"/> for it to die on its own. Escalates
+    /// to SIGKILL only if the process is still alive after the grace period.
+    /// Returns true if the process was signalled (and, where applicable, killed).
     /// </summary>
     Task<bool> KillAsync(int pid, TimeSpan gracePeriod, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
 /// Real killer: libc kill(2). SIGTERM first (gives the process a chance to clean up),
-/// then SIGKILL after the grace period. Requires CAP_KILL (or same-uid).
+/// then SIGKILL only if it is still alive after the grace period. Requires CAP_KILL
+/// (or same-uid).
+///
+/// Wait-for-exit (report: "no kill timeout"): after SIGTERM we poll
+/// <c>kill(pid, 0)</c> (a signal-0 existence check — no signal is delivered)
+/// every 50 ms up to <paramref name="gracePeriod"/>. If the process exits on its
+/// own we stop there and never send SIGKILL; only a process that survives the
+/// whole grace period is force-killed. This replaces the old fixed-delay +
+/// unconditional-SIGKILL, which wasted a SIGKILL on already-dead processes and
+/// gave no upper bound on how long a kill could take.
 /// </summary>
 public sealed class LinuxProcessKiller : IProcessKiller
 {
     private readonly ILogger _logger = Log.ForContext<LinuxProcessKiller>();
+
+    /// <summary>Poll interval for the wait-for-exit loop.</summary>
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
 
     public async Task<bool> KillAsync(int pid, TimeSpan gracePeriod, CancellationToken cancellationToken = default)
     {
@@ -33,9 +47,25 @@ public sealed class LinuxProcessKiller : IProcessKiller
             }
             _logger.Information("Sent SIGTERM to pid {0}.", pid);
 
-            await Task.Delay(gracePeriod, cancellationToken).ConfigureAwait(false);
+            // Wait for the process to exit on its own, up to the grace period.
+            var deadline = DateTime.UtcNow + gracePeriod;
+            while (LinuxSyscalls.IsAlive(pid))
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    break; // survived the grace period → escalate
+                }
 
-            // Escalate: if it's still around, force it.
+                await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!LinuxSyscalls.IsAlive(pid))
+            {
+                _logger.Information("pid {0} exited after SIGTERM (no SIGKILL needed).", pid);
+                return true;
+            }
+
+            // Escalate: it's still around after the grace period, force it.
             var rc2 = LinuxSyscalls.Kill(pid, LinuxSyscalls.SIGKILL);
             if (rc2 != 0)
             {

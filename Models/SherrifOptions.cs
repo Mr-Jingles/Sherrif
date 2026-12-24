@@ -109,6 +109,20 @@ public sealed class SherrifOptions
     /// </summary>
     public string AlertLogPath { get; set; } = "/var/log/sherrif/alerts.jsonl";
 
+    /// <summary>
+    /// Size (bytes) at which the alert log is rotated: the current file is
+    /// renamed to <c>AlertLogPath.1</c>, the previous <c>.1</c> becomes
+    /// <c>.2</c>, and so on, with the oldest beyond <see cref="AlertLogMaxFiles"/>
+    /// deleted. Checked on every append (cheap: one stat).
+    /// </summary>
+    public long AlertLogMaxBytes { get; set; } = 10 * 1024 * 1024; // 10 MB
+
+    /// <summary>
+    /// Number of rotated alert-log files to keep (<c>AlertLogPath.1</c> …
+    /// <c>AlertLogPath.N-1</c>) in addition to the live file.
+    /// </summary>
+    public int AlertLogMaxFiles { get; set; } = 5;
+
     /// <summary>Per-rule + per-target cooldown so one bad process cannot spam responses.</summary>
     public int CooldownSeconds { get; set; } = 60;
 
@@ -141,6 +155,16 @@ public sealed class SherrifOptions
         if (string.IsNullOrWhiteSpace(AlertLogPath))
         {
             throw new InvalidOperationException("alertLogPath must not be empty.");
+        }
+
+        if (AlertLogMaxBytes <= 0)
+        {
+            throw new InvalidOperationException("alertLogMaxBytes must be > 0.");
+        }
+
+        if (AlertLogMaxFiles < 2)
+        {
+            throw new InvalidOperationException("alertLogMaxFiles must be >= 2 (live file + at least one rotated file).");
         }
 
         foreach (var rule in Rules)

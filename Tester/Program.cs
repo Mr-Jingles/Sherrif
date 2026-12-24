@@ -767,6 +767,39 @@ catch (Exception ex)
 Check("sink: write failure is swallowed (AlertAsync does not throw)", badSinkOk);
 Check("sink: write failure is logged", LastLogContains("Alert JSONL sink write"));
 
+// Rotation (report fix #2): once the live file reaches alertLogMaxBytes it is
+// renamed to .1 (older generations shift up), and anything beyond
+// alertLogMaxFiles is dropped. Alerts are never lost: the line that triggered
+// the rotation is appended to the fresh live file.
+var rotPath = Path.Combine(Path.GetTempPath(), $"sherrif-tester-rot-{Guid.NewGuid():N}.jsonl");
+var rotOptions = TestOptions(o =>
+{
+    o.AlertLogPath = rotPath;
+    // Each JSON line is ~130 bytes; 500 comfortably holds two lines so the
+    // live file can accumulate before rotating (a max smaller than two lines
+    // would rotate on every append and leave no live file).
+    o.AlertLogMaxBytes = 500;
+    o.AlertLogMaxFiles = 3;
+});
+var rotResponse = new ResponseService(new RecordingKiller(), new RecordingCommandRunner(), rotOptions);
+
+for (var i = 0; i < 6; i++)
+{
+    await rotResponse.AlertAsync(new Alert("rot", Severity.Alert, "rotation", DateTime.UtcNow, $"alert number {i}"));
+}
+
+var rotLive = File.Exists(rotPath) ? new FileInfo(rotPath).Length : -1;
+Check("rotation: live file exists and stayed under the max size", rotLive >= 0 && rotLive <= 500);
+Check("rotation: first rotated generation exists", File.Exists($"{rotPath}.1"));
+Check("rotation: no generation beyond alertLogMaxFiles", !File.Exists($"{rotPath}.3"));
+var rotTotalLines = 0;
+for (var f = 0; f <= 2; f++)
+{
+    var p = f == 0 ? rotPath : $"{rotPath}.{f}";
+    if (File.Exists(p)) rotTotalLines += File.ReadAllLines(p).Length;
+}
+Check("rotation: no alert lines lost across rotations", rotTotalLines == 6);
+
 // ---------------------------------------------------------------------------
 // Part L: known-good programs — these should NOT trigger any rules.
 // Tests the allowlist logic and ensures legitimate tools are not flagged.
@@ -1178,7 +1211,18 @@ internal sealed class RecordingKiller : IProcessKiller
     }
 }
 
-/// <summary>Emits a canned event sequence when started, driving the real engine + response.</summary>
+/// <summary>
+/// Emits a canned event sequence when started, driving the real engine +
+/// response.
+///
+/// Test-only (report: "ScriptedEventSource not thread-safe — document as
+/// test-only"): this source is single-threaded by design — <see cref="StartAsync"/>
+/// walks the event list on one task and raises <see cref="EventEmitted"/>
+/// inline. It is NOT safe to start two instances concurrently against the same
+/// engine, nor to mutate <c>_events</c> after construction. It exists solely to
+/// drive deterministic scenarios in the Tester; production uses the Linux
+/// /proc-based sources (process, file, network), which are thread-safe.
+/// </summary>
 internal sealed class ScriptedEventSource : IEventSource
 {
     private readonly int _gapMs;

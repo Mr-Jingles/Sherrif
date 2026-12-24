@@ -46,6 +46,15 @@ public static partial class LinuxSyscalls
     [LibraryImport("libc", EntryPoint = "kill", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int Kill(int pid, int sig);
 
+    /// <summary>
+    /// libc kill(2) with signal 0: a pure existence check. No signal is
+    /// delivered; the call only succeeds if the caller may signal <paramref
+    /// name="pid"/> (i.e. the process exists and we have permission). Returns
+    /// 0 if the process is alive, -1 (ESRCH) if it has exited. Used to
+    /// implement a wait-for-exit with timeout (report: "no kill timeout").
+    /// </summary>
+    public static bool IsAlive(int pid) => Kill(pid, 0) == 0;
+
     /// <summary>inotify_init1(2): create an inotify instance. Returns a file descriptor, or -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "inotify_init1")]
     public static partial int InotifyInit1(int flags);

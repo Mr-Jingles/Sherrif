@@ -21,6 +21,10 @@ public sealed class HostService : IHostedService, IDisposable
     private readonly IResponseService _response;
     private CancellationTokenSource? _cts;
     private Task? _startTask;
+    private Task? _ttlCleanupTask;
+
+    /// <summary>How often expired netblock rules are removed (TTL enforcement).</summary>
+    private static readonly TimeSpan TtlCleanupInterval = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Production constructor: wires the real sources + response service.
@@ -149,10 +153,56 @@ public sealed class HostService : IHostedService, IDisposable
 
         // Start every source in a separate task so we don't block startup.
         _startTask = Task.WhenAll(_sources.Select(s => s.StartAsync(_cts.Token)));
+
+        // TTL enforcement: IptablesService only *records* rule expiry; this
+        // timer is what actually removes expired netblock rules (report fix #1).
+        // In dry-run no rules are ever inserted, so the loop is a cheap no-op.
+        if (_response is ResponseService response)
+        {
+            _ttlCleanupTask = Task.Run(() => TtlCleanupLoopAsync(response.Iptables, _cts.Token), CancellationToken.None);
+        }
+
         _logger.Information("Finished Start up");
         return Task.CompletedTask;
     }
 
+    private async Task TtlCleanupLoopAsync(IIptablesService iptables, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TtlCleanupInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await iptables.CleanupExpiredRulesAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // A failed cleanup tick must not kill the timer; the next
+                    // tick retries. (On non-Linux hosts iptables is absent —
+                    // the error is logged and the loop continues.)
+                    _logger.Warning("TTL cleanup tick failed: {0}", ex.Message);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // normal shutdown
+        }
+    }
+
+    /// <summary>
+    /// Best-effort shutdown: sources are asked to stop with a 5 s budget, but
+    /// a source that ignores cancellation is not waited on forever — the host
+    /// exits regardless. In-flight response dispatches (detached tasks) may
+    /// complete after StopAsync returns; that is acceptable because the
+    /// actions are idempotent and dry-run-gated.
+    /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         _logger.Information("Stopping service...");
@@ -169,6 +219,12 @@ public sealed class HostService : IHostedService, IDisposable
             {
                 var stopping = Task.WhenAll(_sources.Select(s => s.StopAsync(CancellationToken.None)));
                 await Task.WhenAny(stopping, Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None));
+            }
+
+            // Let the TTL cleanup loop observe the cancellation and exit.
+            if (_ttlCleanupTask is not null)
+            {
+                await Task.WhenAny(_ttlCleanupTask, Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None));
             }
         }
         catch (Exception ex)

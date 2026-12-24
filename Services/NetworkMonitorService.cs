@@ -34,6 +34,12 @@ public sealed class NetworkMonitorService : IEventSource
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
+    // Report: "ResolvePidAndPath O(n) scan". The inode→pid map is rebuilt in
+    // the background (never on the poll thread) so a cache miss does not block
+    // the poll loop with a full /proc walk. A miss returns null for that one
+    // poll and resolves on the next (the rebuild is already running).
+    private int _rebuildInProgress; // 0 = idle, 1 = rebuilding (Interlocked guard)
+
     public event Action<SherrifEvent>? EventEmitted;
 
     public NetworkMonitorService(SherrifOptions options)
@@ -265,8 +271,9 @@ public sealed class NetworkMonitorService : IEventSource
     /// <summary>
     /// Resolves the pid owning a socket inode via <c>/proc/&lt;pid&gt;/fd</c>
     /// symlinks (<c>socket:[inode]</c>). The inode→pid map is cached; a miss
-    /// triggers one full /proc scan that rebuilds the cache (amortized).
-    /// Also resolves the process path via <c>/proc/&lt;pid&gt;/exe</c>.
+    /// kicks off a <em>background</em> rebuild (report: "O(n) scan") so the
+    /// poll loop never blocks on a full /proc walk. A miss returns null for
+    /// that one poll and resolves on the next (the rebuild is already running).
     /// </summary>
     private (int? Pid, string? Path) ResolvePidAndPath(long inode)
     {
@@ -278,45 +285,76 @@ public sealed class NetworkMonitorService : IEventSource
             }
         }
 
-        var map = new Dictionary<long, (int Pid, string? Path)>();
-        foreach (var dir in SafeEnumerate(ProcRoot))
+        // Cache miss: rebuild in the background (guarded so only one rebuild
+        // runs at a time). Return null for now — the next poll will hit the
+        // freshly rebuilt cache.
+        if (Interlocked.Exchange(ref _rebuildInProgress, 1) == 0)
         {
-            var name = Path.GetFileName(dir);
-            if (!int.TryParse(name, out var pid))
+            _ = Task.Run(() => RebuildInodeToPidMap());
+        }
+
+        return (null, null);
+    }
+
+    /// <summary>
+    /// Full /proc walk that rebuilds the inode→pid cache. Runs on a background
+    /// thread (never the poll loop) and is guarded by <c>_rebuildInProgress</c>
+    /// so concurrent misses do not stack up multiple walks.
+    /// </summary>
+    private void RebuildInodeToPidMap()
+    {
+        try
+        {
+            var map = new Dictionary<long, int>();
+            foreach (var dir in SafeEnumerate(ProcRoot))
             {
-                continue;
+                var name = Path.GetFileName(dir);
+                if (!int.TryParse(name, out var pid))
+                {
+                    continue;
+                }
+
+                foreach (var fd in SafeEnumerate(Path.Combine(dir, "fd")))
+                {
+                    var target = ReadLinkTarget(fd);
+                    if (!target.StartsWith("socket:[", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var end = target.IndexOf(']', StringComparison.Ordinal);
+                    if (end < 0)
+                    {
+                        continue;
+                    }
+
+                    if (long.TryParse(target["socket:[".Length..end], out var socketInode))
+                    {
+                        map.TryAdd(socketInode, pid);
+                    }
+                }
             }
 
-            foreach (var fd in SafeEnumerate(Path.Combine(dir, "fd")))
+            lock (_gate)
             {
-                var target = ReadLinkTarget(fd);
-                if (!target.StartsWith("socket:[", StringComparison.Ordinal))
+                // Replace the cache wholesale: inodes that no longer exist are
+                // dropped, new ones are added. (The per-poll prune in
+                // PollOnce also removes inodes that vanished from the tcp
+                // tables, so this stays bounded.)
+                _inodeToPid.Clear();
+                foreach (var (socketInode, pid) in map)
                 {
-                    continue;
-                }
-
-                var end = target.IndexOf(']', StringComparison.Ordinal);
-                if (end < 0)
-                {
-                    continue;
-                }
-
-                if (long.TryParse(target["socket:[".Length..end], out var socketInode))
-                {
-                    map.TryAdd(socketInode, (pid, null));
+                    _inodeToPid[socketInode] = pid;
                 }
             }
         }
-
-        lock (_gate)
+        catch (Exception ex)
         {
-            foreach (var (socketInode, (pid, _)) in map)
-            {
-                _inodeToPid.TryAdd(socketInode, pid);
-            }
-
-            _inodeToPid.TryGetValue(inode, out var resolved);
-            return (resolved, null);
+            _logger.Warning("Inode→pid cache rebuild failed: {0}", ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _rebuildInProgress, 0);
         }
     }
 

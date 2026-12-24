@@ -42,6 +42,14 @@ public sealed class ResponseService : IResponseService
     private readonly ILogger _logger = Log.ForContext<ResponseService>();
     private readonly object _alertSinkGate = new();
 
+    /// <summary>
+    /// The iptables service backing <see cref="NetBlockAsync"/>. Exposed so
+    /// <c>HostService</c> can drive <c>CleanupExpiredRulesAsync</c> on a timer
+    /// (TTL enforcement — the service itself never removes expired rules on
+    /// its own).
+    /// </summary>
+    public IIptablesService Iptables => _iptables;
+
     public ResponseService(IProcessKiller killer, ICommandRunner runner, SherrifOptions options)
     {
         _killer = killer ?? throw new ArgumentNullException(nameof(killer));
@@ -316,11 +324,67 @@ public sealed class ResponseService : IResponseService
             lock (_alertSinkGate)
             {
                 File.AppendAllText(path, line + Environment.NewLine);
+                // Rotate AFTER the append so the live file is guaranteed to
+                // stay under AlertLogMaxBytes (a pre-append check would let the
+                // file grow to maxBytes + one line before rotating).
+                RotateAlertLogIfNeeded(path);
             }
         }
         catch (Exception ex)
         {
             _logger.Warning("Alert JSONL sink write to {0} failed: {1}", path, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Size-based rotation (report fix #2): when the live file reaches
+    /// <c>AlertLogMaxBytes</c>, shift <c>path.N-1 → path.N</c>, …,
+    /// <c>path.1 → path.2</c>, <c>path → path.1</c>, dropping the oldest file
+    /// beyond <c>AlertLogMaxFiles</c>. Called under <c>_alertSinkGate</c> so a
+    /// rotation can never race an append, and AFTER the append so the live
+    /// file is guaranteed to stay under the cap (a pre-append check would let
+    /// it grow to maxBytes + one line before rotating). A rotation failure is
+    /// logged and swallowed — the alert was already written, so it is never
+    /// lost to a rotation problem.
+    /// </summary>
+    private void RotateAlertLogIfNeeded(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            if (new FileInfo(path).Length < _options.AlertLogMaxBytes)
+            {
+                return;
+            }
+
+            var maxFiles = _options.AlertLogMaxFiles;
+
+            // Drop the oldest rotated file, then shift the rest up by one.
+            var oldest = $"{path}.{maxFiles - 1}";
+            if (File.Exists(oldest))
+            {
+                File.Delete(oldest);
+            }
+
+            for (var i = maxFiles - 2; i >= 1; i--)
+            {
+                var src = $"{path}.{i}";
+                if (File.Exists(src))
+                {
+                    File.Move(src, $"{path}.{i + 1}", overwrite: true);
+                }
+            }
+
+            File.Move(path, $"{path}.1", overwrite: true);
+            _logger.Information("Rotated alert log {0} (now {1}).", path, $"{path}.1");
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning("Alert log rotation for {0} failed: {1}", path, ex.Message);
         }
     }
 }

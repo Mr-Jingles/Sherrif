@@ -51,8 +51,13 @@ public sealed class IptablesOptions
 /// recognises its own rules when listing/deleting — two tools on one host
 /// must not remove each other's rules.
 ///
-/// Rules are tracked with a TTL (default 6 hours). Expired rules are
-/// automatically cleaned up on each <c>JailAsync</c> call.
+/// Rules are tracked with a TTL (default 6 hours). <see cref="CleanupExpiredRulesAsync"/>
+/// removes the expired ones; <c>HostService</c> calls it on a periodic timer
+/// (every 5 minutes) so expired netblocks do not persist forever.
+///
+/// Thread safety: <c>JailAsync</c> (response dispatch) and
+/// <c>CleanupExpiredRulesAsync</c> (the timer) may run on different threads,
+/// so the TTL bookkeeping is guarded by a lock.
 /// </summary>
 public sealed class IptablesService : IIptablesService
 {
@@ -60,6 +65,7 @@ public sealed class IptablesService : IIptablesService
     private readonly ICommandRunner _runner;
     private readonly IptablesOptions _options;
     private readonly ILogger _logger = Log.ForContext<IptablesService>();
+    private readonly object _gate = new();
     private readonly Dictionary<string, DateTime> _ruleTimestamps = new(StringComparer.Ordinal);
 
     public IptablesService(ICommandRunner runner)
@@ -112,13 +118,30 @@ public sealed class IptablesService : IIptablesService
         var ttlHours = _options.TtlHours > 0 ? _options.TtlHours : _options.DefaultTtlHours;
 
         // -I inserts at the top of the chain so the block takes effect immediately.
-        var result = await _runner.RunAsync(executable, new[]
+        // iptables takes a global lock on the netfilter tables; a concurrent
+        // iptables invocation (another tool on the host, or our own cleanup
+        // timer) can make the call fail transiently. Retry a few times before
+        // giving up so a single contended call does not drop the block.
+        const int maxAttempts = 3;
+        CommandResult result;
+        for (var attempt = 1; ; attempt++)
         {
-            "-I", _options.Chain,
-            "-s", ip,
-            "-m", "comment", "--comment", BuildComment(ip),
-            "-j", _options.RuleTarget,
-        }, false, cancellationToken).ConfigureAwait(false);
+            result = await _runner.RunAsync(executable, new[]
+            {
+                "-I", _options.Chain,
+                "-s", ip,
+                "-m", "comment", "--comment", BuildComment(ip),
+                "-j", _options.RuleTarget,
+            }, attempt > 1, cancellationToken).ConfigureAwait(false);
+
+            if (result.Success || attempt >= maxAttempts)
+            {
+                break;
+            }
+
+            _logger.Warning("Jail of {0} failed (attempt {1}/{2}): {3}", ip, attempt, maxAttempts, result.StandardError.Trim());
+            await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), cancellationToken).ConfigureAwait(false);
+        }
 
         if (!result.Success)
         {
@@ -128,8 +151,12 @@ public sealed class IptablesService : IIptablesService
 
         _logger.Information("Jailed {0} in chain {1} (target {2}), TTL={3}h.", ip, _options.Chain, _options.RuleTarget, ttlHours);
 
-        // Record the timestamp for TTL-based cleanup.
-        _ruleTimestamps[ip] = DateTime.UtcNow.AddHours((double)ttlHours);
+        // Record the timestamp for TTL-based cleanup (guarded: the cleanup
+        // timer may be reading the dictionary on another thread).
+        lock (_gate)
+        {
+            _ruleTimestamps[ip] = DateTime.UtcNow.AddHours((double)ttlHours);
+        }
 
         return true;
     }
@@ -252,17 +279,22 @@ public sealed class IptablesService : IIptablesService
     /// <summary>
     /// Removes all iptables rules tagged with the Sherrif comment prefix that have
     /// exceeded their TTL (or have no TTL set, in which case they are removed immediately).
+    /// Safe to call concurrently with <see cref="JailAsync"/> (the TTL bookkeeping
+    /// is lock-guarded); <c>HostService</c> invokes it on a periodic timer.
     /// </summary>
     public async Task CleanupExpiredRulesAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         var expired = new List<string>();
 
-        foreach (var kvp in _ruleTimestamps)
+        lock (_gate)
         {
-            if (kvp.Value < now)
+            foreach (var kvp in _ruleTimestamps)
             {
-                expired.Add(kvp.Key);
+                if (kvp.Value < now)
+                {
+                    expired.Add(kvp.Key);
+                }
             }
         }
 
@@ -294,7 +326,10 @@ public sealed class IptablesService : IIptablesService
                 _logger.Warning("Failed to remove expired rule for {0}: {1}", ip, result.StandardError.Trim());
             }
 
-            _ruleTimestamps.Remove(ip);
+            lock (_gate)
+            {
+                _ruleTimestamps.Remove(ip);
+            }
         }
     }
 
