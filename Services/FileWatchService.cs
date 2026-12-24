@@ -10,7 +10,7 @@ namespace Sherrif.Services;
 /// inotify is event-driven (no polling), so a dropped file is caught the moment
 /// it lands — the "safety net" the /proc poller can't provide for sub-250 ms
 /// droppers. On <c>IN_Q_OVERFLOW</c> (the kernel dropped events) we re-scan the
-/// watched dirs, the same philosophy as Jailer's periodic log re-check.
+/// watched dirs.
 ///
 /// On non-Linux hosts <c>inotify_init1</c> throws <see cref="DllNotFoundException"/>;
 /// we treat that as "not supported" and stay idle rather than crash (the Tester
@@ -143,7 +143,7 @@ public sealed class FileWatchService : IEventSource
                 if (overflow)
                 {
                     // The kernel dropped events: re-establish watches so we don't
-                    // miss the next burst (Jailer's "periodic re-check" safety net).
+                    // miss the next burst.
                     _logger.Warning("inotify queue overflow — re-scanning watched paths.");
                     Rescan();
                 }

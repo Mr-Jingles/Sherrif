@@ -4,8 +4,7 @@ using Sherrif.Models;
 namespace Sherrif.Services;
 
 /// <summary>
-/// The actions Sherrif can take when a rule fires. Phase 2 provides Kill and
-/// Alert; Phase 3 adds Quarantine; Phase 4 adds NetBlock. Every method is
+/// The actions Sherrif can take when a rule fires. Every method is
 /// dry-run aware: with <c>dryRun: true</c> the action is logged instead of
 /// executed, which is what makes rollout safe.
 /// </summary>
@@ -32,9 +31,8 @@ public interface IResponseService
 
 /// <summary>
 /// Real response service. Takes <see cref="IProcessKiller"/> (Kill) and
-/// <see cref="ICommandRunner"/> (Quarantine) in its constructor — the same
-/// shape as Jailer's IptablesService — so the Tester can inject fakes and
-/// record what would have been executed.
+/// <see cref="ICommandRunner"/> (Quarantine) in its constructor — so the
+/// Tester can inject fakes and record what would have been executed.
 /// </summary>
 public sealed class ResponseService : IResponseService
 {
@@ -98,9 +96,25 @@ public sealed class ResponseService : IResponseService
 
         try
         {
-            // Preserve evidence: move the file under quarantineDir/<timestamp>/
-            // (timestamped subdir so repeated quarantines never collide), then
-            // chmod 000 so it can't be executed or read back.
+            // 1. Kill the process first (SIGTERM → SIGKILL after grace period).
+            // This is critical: quarantine alone does NOT stop a running process.
+            // The process may continue exfiltrating data or causing damage even
+            // after the file is moved. We kill first, then quarantine the file.
+            var pid = GetPidFromPath(path);
+            if (pid.HasValue)
+            {
+                var killResult = await _killer.KillAsync(pid.Value, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                if (!killResult)
+                {
+                    _logger.Warning("Kill of pid {0} (owner of {1}) failed; quarantining anyway.", pid.Value, path);
+                }
+                else
+                {
+                    _logger.Information("Killed pid {0} (owner of {1}) before quarantine.", pid.Value, path);
+                }
+            }
+
+            // 2. Then quarantine the file.
             var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff");
             var destDir = Path.Combine(_options.QuarantineDir, stamp);
             var dest = Path.Combine(destDir, Path.GetFileName(path));
@@ -132,6 +146,39 @@ public sealed class ResponseService : IResponseService
         {
             _logger.Error("Quarantine of {0} failed: {1}", path, ex.Message);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Resolves the PID owning a file path by scanning /proc. Returns null if
+    /// the path is not a symlink to a process (e.g., a regular file created
+    /// by a process that has already exited).
+    /// </summary>
+    private static int? GetPidFromPath(string path)
+    {
+        try
+        {
+            var linkTarget = new FileInfo(path).LinkTarget;
+            if (string.IsNullOrEmpty(linkTarget))
+            {
+                return null;
+            }
+
+            if (!linkTarget.StartsWith("pid=", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (!int.TryParse(linkTarget["pid=".Length..], out var pid))
+            {
+                return null;
+            }
+
+            return pid;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

@@ -5,14 +5,12 @@ using Sherrif.Models;
 namespace Sherrif.Services;
 
 /// <summary>
-/// Orchestrator (Jailer's HostService pattern): wires the event sources, the
-/// behavior engine, and the response service manually — no DI graph beyond
-/// the options wrapper — then starts/stops them with a 5 s graceful shutdown
-/// budget.
+/// Orchestrator: wires the event sources, the behavior engine, and the
+/// response service manually — no DI graph beyond the options wrapper — then
+/// starts/stops them with a 5 s graceful shutdown budget.
 ///
 /// Pipeline: <c>IEventSource.EventEmitted → BehaviorEngine.Process → Alert →
-/// IResponseService</c> — exactly like Jailer's
-/// <c>LogMonitorService.ViolationDetected → HostService.JailIpAsync → IptablesService</c>.
+/// IResponseService</c>.
 /// </summary>
 public sealed class HostService : IHostedService, IDisposable
 {
@@ -37,8 +35,8 @@ public sealed class HostService : IHostedService, IDisposable
     {
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
 
-        // Manual wiring (Jailer pattern): every type reachable from this
-        // constructor stays alive under trimming.
+        // Manual wiring: every type reachable from this constructor stays alive
+        // under trimming.
         _engine = new BehaviorEngine(_options);
         _response = response ?? new ResponseService(new LinuxProcessKiller(), new ProcessCommandRunner(), _options);
 

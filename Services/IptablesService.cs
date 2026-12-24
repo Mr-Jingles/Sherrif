@@ -35,14 +35,12 @@ public sealed class IptablesOptions
 }
 
 /// <summary>
-/// Copied from Jailer's IptablesService (Phase 4, plan §3.3): executes iptables
-/// via <see cref="ICommandRunner"/> so the Tester can substitute a fake that
-/// records invocations instead of executing them.
+/// Executes iptables via <see cref="ICommandRunner"/> so the Tester can
+/// substitute a fake that records invocations instead of executing them.
 ///
-/// One deliberate adaptation: the comment prefix is <c>sherrif:</c> (Jailer's
-/// is <c>jailer:</c>). The comment is how the service recognises its *own*
-/// rules when listing/deleting — two tools on one host must not remove each
-/// other's rules.
+/// The comment prefix is <c>sherrif:</c>. The comment is how the service
+/// recognises its own rules when listing/deleting — two tools on one host
+/// must not remove each other's rules.
 /// </summary>
 public sealed class IptablesService : IIptablesService
 {

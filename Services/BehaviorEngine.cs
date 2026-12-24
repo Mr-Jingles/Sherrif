@@ -5,8 +5,7 @@ namespace Sherrif.Services;
 
 /// <summary>
 /// Pure rule matching + correlation. No I/O, no reflection — feed it events,
-/// get back alerts. Direct analogue of Jailer's Fail2BanFilter: Sherrif's
-/// "behavior" brain.
+/// get back alerts. Sherrif's "behavior" brain.
 ///
 /// Per-rule semantics:
 ///  * An event "satisfies" a condition when the condition's Type matches the
@@ -67,8 +66,7 @@ public sealed class BehaviorEngine
 
 /// <summary>
 /// A condition with its regexes compiled once at construction (case-insensitive).
-/// Same "translate then compile" approach Jailer uses in Fail2BanFilter, minus
-/// the fail2ban variable syntax. Unset fields match anything.
+/// Unset fields match anything.
 /// </summary>
 internal sealed class CompiledCondition
 {
