@@ -16,8 +16,7 @@ public interface ICommandRunner
 
 /// <summary>
 /// Real command runner: spawns the process, captures stdout/stderr, returns the
-/// exit code. Copied from Jailer's ProcessCommandRunner so the Tester can
-/// substitute a fake that records invocations instead of executing them.
+/// exit code.
 /// </summary>
 public sealed class ProcessCommandRunner : ICommandRunner
 {

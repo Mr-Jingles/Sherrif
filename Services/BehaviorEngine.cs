@@ -76,6 +76,7 @@ internal sealed class CompiledCondition
     private readonly Regex? _path;
     private readonly Regex? _parentProcess;
     private readonly Regex? _uid;
+    private readonly Regex? _args;
     private readonly int? _remotePortMin;
     private readonly int? _remotePortMax;
     private readonly HashSet<int>? _remotePort;  // specific ports (e.g., C2 list)
@@ -90,6 +91,7 @@ internal sealed class CompiledCondition
         _path = Compile(condition.Path);
         _parentProcess = Compile(condition.ParentProcess);
         _uid = Compile(condition.Uid);
+        _args = Compile(condition.Args);
         _remotePortMin = condition.RemotePortMin;
         _remotePortMax = condition.RemotePortMax;
 
@@ -131,6 +133,7 @@ internal sealed class CompiledCondition
                 if (_path is not null && !_path.IsMatch(p.Path)) return false;
                 if (_parentProcess is not null && !_parentProcess.IsMatch(p.ParentName)) return false;
                 if (_uid is not null && !_uid.IsMatch(p.Uid.ToString())) return false;
+                if (_args is not null && !_args.IsMatch(p.Args)) return false;
                 return true;
 
             case FileEvent f when _type == EventType.File:

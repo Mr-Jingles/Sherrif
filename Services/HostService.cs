@@ -66,7 +66,7 @@ public sealed class HostService : IHostedService, IDisposable
         }
 
         // Dispatch detached: the subscriber runs on the source's poll loop and
-        // must not block it (same reasoning as Jailer's ViolationDetected).
+        // must not block it.
         _ = Task.Run(async () =>
         {
             foreach (var alert in alerts)

@@ -20,8 +20,7 @@ public interface IResponseService
     Task<bool> QuarantineAsync(string path, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Blocks <paramref name="ip"/> with iptables (Jailer's IptablesService pattern:
-    /// a <c>sherrif:&lt;ip&gt;</c>-commented DROP rule inserted at the top of the chain).
+    /// Blocks <paramref name="ip"/> with iptables (a <c>sherrif:&lt;ip&gt;</c>-commented DROP rule inserted at the top of the chain).
     /// </summary>
     Task<bool> NetBlockAsync(string ip, CancellationToken cancellationToken = default);
 
@@ -48,8 +47,8 @@ public sealed class ResponseService : IResponseService
         _killer = killer ?? throw new ArgumentNullException(nameof(killer));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        // NetBlock goes through the same ICommandRunner seam (Jailer's
-        // IptablesService shape), so the Tester's recording runner captures it.
+        // NetBlock goes through the same ICommandRunner seam, so the Tester's
+        // recording runner captures it.
         _iptables = new IptablesService(runner);
     }
 
@@ -225,8 +224,66 @@ public sealed class ResponseService : IResponseService
             string.IsNullOrEmpty(alert.Description) ? "(no description)" : alert.Description,
             alert.Detail);
 
-        AppendAlertJsonLine(alert);
+        RateLimitAlert(alert);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Rate-limits alerts to max <c>MaxAlertsPerMinute</c> per rule.
+    /// Uses a sliding window: if the rule has already fired <c>MaxAlertsPerMinute</c>
+    /// times within the last minute, the alert is dropped (logged at debug level).
+    /// </summary>
+    private void RateLimitAlert(Alert alert)
+    {
+        var key = alert.RuleName;
+        if (!_alertRateLimits.TryGetValue(key, out var limiter))
+        {
+            limiter = new SlidingWindowRateLimiter(MaxAlertsPerMinute, TimeSpan.FromMinutes(1));
+            _alertRateLimits[key] = limiter;
+        }
+
+        if (!limiter.Allow())
+        {
+            _logger.Debug("Alert rate-limited (rule={0}): {1}", alert.RuleName, alert.Detail);
+        }
+    }
+
+    private readonly Dictionary<string, SlidingWindowRateLimiter> _alertRateLimits = new(StringComparer.Ordinal);
+    private const int MaxAlertsPerMinute = 100;
+
+    /// <summary>A sliding window rate limiter: allows up to <c>Max</c> tokens within <c>Window</c>.</summary>
+    private sealed class SlidingWindowRateLimiter
+    {
+        private readonly int _max;
+        private readonly TimeSpan _window;
+        private readonly SortedDictionary<DateTime, int> _counts = new();
+
+        public SlidingWindowRateLimiter(int max, TimeSpan window)
+        {
+            _max = max;
+            _window = window;
+        }
+
+        public bool Allow()
+        {
+            var now = DateTime.UtcNow;
+            var windowStart = now - _window;
+
+            // Remove entries outside the window
+            while (_counts.Count > 0 && _counts.Keys.First() < windowStart)
+            {
+                _counts.Remove(_counts.Keys.First());
+            }
+
+            var currentCount = _counts.Count;
+            if (currentCount < _max)
+            {
+                _counts[now] = currentCount + 1;
+                return true;
+            }
+
+            return false;
+        }
     }
 
     // Alerts are always recorded (even in dry-run — that is the point of

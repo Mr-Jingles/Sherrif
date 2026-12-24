@@ -43,7 +43,11 @@ public sealed class BehaviorRule
 
     /// <summary>Allowlist: events whose path matches any of these are ignored by this rule.</summary>
     public List<string> IgnorePaths { get; set; } = new();
+
+    /// <summary>Default TTL in hours for netblock rules. Per-rule TTL can override this.</summary>
+    public int DefaultTtlHours { get; set; } = 6;
 }
+
 
 /// <summary>
 /// One selector inside a rule. Only the fields relevant to <see cref="Type"/> are used;
@@ -77,6 +81,9 @@ public sealed class Condition
 
     /// <summary>Regex/CIDR matched against the remote address.</summary>
     public string? RemoteIp { get; set; }
+
+    /// <summary>Regex matched against the process arguments (argv[0] or full argv).</summary>
+    public string? Args { get; set; }
 }
 
 /// <summary>
@@ -107,6 +114,9 @@ public sealed class SherrifOptions
 
     /// <summary>When true, alerts are logged but no response actions are taken.</summary>
     public bool DryRun { get; set; }
+
+    /// <summary>Default TTL in hours for netblock rules. Per-rule TTL can override this.</summary>
+    public int DefaultTtlHours { get; set; } = 6;
 
     public List<BehaviorRule> Rules { get; set; } = new();
 

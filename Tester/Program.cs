@@ -302,8 +302,8 @@ var t0 = DateTime.UtcNow;
 
 // ---------------------------------------------------------------------------
 // Part D: ResponseService — dry-run gating and the kill path, with a fake
-// killer standing in for libc kill(2) (Jailer's Tester pattern: drive the
-// real service with fakes, assert on calls + captured logs).
+// killer standing in for libc kill(2). Drive the real service with fakes,
+// assert on calls + captured logs.
 // ---------------------------------------------------------------------------
 
 var killer = new RecordingKiller();
@@ -1208,7 +1208,7 @@ internal sealed class ScriptedEventSource : IEventSource
 /// <summary>
 /// Records every command it would run (mv, chmod, iptables) and reports success,
 /// instead of executing — so the Tester can assert on the exact invocations
-/// without touching the real filesystem (Jailer's Tester does the same for iptables).
+/// without touching the real filesystem.
 /// </summary>
 internal sealed class RecordingCommandRunner : ICommandRunner
 {

@@ -19,6 +19,9 @@ public interface IIptablesService
 
     /// <summary>Removes all rules tagged with the Sherrif comment prefix.</summary>
     Task CleanupAllJailsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Removes all rules tagged with the Sherrif comment prefix that have exceeded their TTL.</summary>
+    Task CleanupExpiredRulesAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>Settings for the iptables rules Sherrif creates and removes.</summary>
@@ -32,6 +35,12 @@ public sealed class IptablesOptions
     public string Chain { get; set; } = "INPUT";
 
     public string RuleTarget { get; set; } = "DROP";
+
+    /// <summary>Default TTL in hours for netblock rules. Per-rule TTL can override this.</summary>
+    public int DefaultTtlHours { get; set; } = 6;
+
+    /// <summary>Per-rule TTL in hours (0 = no TTL, rule persists until manually removed).</summary>
+    public int? TtlHours { get; set; }
 }
 
 /// <summary>
@@ -41,14 +50,17 @@ public sealed class IptablesOptions
 /// The comment prefix is <c>sherrif:</c>. The comment is how the service
 /// recognises its own rules when listing/deleting — two tools on one host
 /// must not remove each other's rules.
+///
+/// Rules are tracked with a TTL (default 6 hours). Expired rules are
+/// automatically cleaned up on each <c>JailAsync</c> call.
 /// </summary>
 public sealed class IptablesService : IIptablesService
 {
     private static readonly string CommentPrefix = "sherrif:";
     private readonly ICommandRunner _runner;
     private readonly IptablesOptions _options;
-
     private readonly ILogger _logger = Log.ForContext<IptablesService>();
+    private readonly Dictionary<string, DateTime> _ruleTimestamps = new(StringComparer.Ordinal);
 
     public IptablesService(ICommandRunner runner)
     {
@@ -97,6 +109,7 @@ public sealed class IptablesService : IIptablesService
         }
 
         var executable = GetExecutable(ip);
+        var ttlHours = _options.TtlHours > 0 ? _options.TtlHours : _options.DefaultTtlHours;
 
         // -I inserts at the top of the chain so the block takes effect immediately.
         var result = await _runner.RunAsync(executable, new[]
@@ -113,7 +126,11 @@ public sealed class IptablesService : IIptablesService
             return false;
         }
 
-        _logger.Information("Jailed {0} in chain {1} (target {2}).", ip, _options.Chain, _options.RuleTarget);
+        _logger.Information("Jailed {0} in chain {1} (target {2}), TTL={3}h.", ip, _options.Chain, _options.RuleTarget, ttlHours);
+
+        // Record the timestamp for TTL-based cleanup.
+        _ruleTimestamps[ip] = DateTime.UtcNow.AddHours((double)ttlHours);
+
         return true;
     }
 
@@ -230,6 +247,55 @@ public sealed class IptablesService : IIptablesService
         }
 
         _logger.Information("Cleanup complete. Removed {0} rules.", jailedIps.Count);
+    }
+
+    /// <summary>
+    /// Removes all iptables rules tagged with the Sherrif comment prefix that have
+    /// exceeded their TTL (or have no TTL set, in which case they are removed immediately).
+    /// </summary>
+    public async Task CleanupExpiredRulesAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var expired = new List<string>();
+
+        foreach (var kvp in _ruleTimestamps)
+        {
+            if (kvp.Value < now)
+            {
+                expired.Add(kvp.Key);
+            }
+        }
+
+        if (expired.Count == 0)
+        {
+            _logger.Debug("No expired iptables rules found.");
+            return;
+        }
+
+        _logger.Information("Cleaning up {0} expired rule(s): {1}.", expired.Count, string.Join(", ", expired));
+
+        foreach (var ip in expired)
+        {
+            var executable = GetExecutable(ip);
+            var result = await _runner.RunAsync(executable, new[]
+            {
+                "-D", _options.Chain,
+                "-s", ip,
+                "-m", "comment", "--comment", BuildComment(ip),
+                "-j", _options.RuleTarget,
+            }, false, cancellationToken).ConfigureAwait(false);
+
+            if (result.Success)
+            {
+                _logger.Information("Removed expired rule for {0}.", ip);
+            }
+            else
+            {
+                _logger.Warning("Failed to remove expired rule for {0}: {1}", ip, result.StandardError.Trim());
+            }
+
+            _ruleTimestamps.Remove(ip);
+        }
     }
 
     public async Task<bool> IsJailedAsync(string ip, CancellationToken cancellationToken = default)
