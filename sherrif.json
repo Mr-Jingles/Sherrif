@@ -106,9 +106,9 @@
         "^/bin/$",
         "^/usr/bin/$",
         "^/usr/local/bin/$",
-        "/opt/java/bin/java",
+        "^/opt/java/bin/java$",
         "^/opt/openjdk.*/$",
-        "/usr/local/bin/bash"
+        "^/usr/local/bin/bash$"
       ]
     },
     {
@@ -132,7 +132,7 @@
       "conditions": [
         {
           "type": "Process",
-          "processName": "^bash$",
+          "processName": "^bash$|^sh$|^zsh$",
           "parentProcess": "^cron$",
           "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/opt$|^/opt/.*|^/usr/local/bin$|^/usr/local/bin/.*|^/root$|^/root/.*|^/home/.*$|^/bin$|^/bin/.*|^/usr/bin$",
           "uid": "^(?!0$)\\d+$",
