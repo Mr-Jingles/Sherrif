@@ -64,7 +64,7 @@
     {
       "name": "non-root-only",
       "description": "A non-root process running from a suspicious path (potential privilege escalation or malware).",
-      "severity": "Alert",
+      "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
@@ -78,7 +78,7 @@
     {
       "name": "fetcher-exfil",
       "description": "curl or wget used with suspicious flags (data exfiltration)",
-      "severity": "Alert",
+      "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
@@ -92,7 +92,7 @@
     {
       "name": "shell-spawn",
       "description": "A shell or scripting interpreter spawned from a suspicious path (reverse shell, payload execution, etc.)",
-      "severity": "Alert",
+      "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
@@ -128,7 +128,7 @@
     {
       "name": "cron-child",
       "description": "A bash process spawned by cron with suspicious characteristics (malicious persistence attempt).",
-      "severity": "Alert",
+      "severity": "Quarantine",
       "conditions": [
         {
           "type": "Process",
