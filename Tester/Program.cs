@@ -832,62 +832,62 @@ var lgEngine = new BehaviorEngine(lgOptions);
 // L1: apt package manager — spawns bash but from /usr/bin/apt
 var aptEvent = new ProcessEvent(1001, 1, "init", "apt", "/usr/bin/apt", "/var/lib/apt", 0, "apt update", DateTime.UtcNow);
 var aptAlerts = lgEngine.Process(aptEvent, DateTime.UtcNow);
-Check("known-good L1: apt package manager does not fire shell-spawn", aptAlerts.Count == 0);
+Check("known-good L1: apt package manager does not fire any rule", aptAlerts.Count == 0);
 
 // L2: dnf package manager — spawns bash but from /usr/bin/dnf
 var dnfEvent = new ProcessEvent(1002, 1, "init", "dnf", "/usr/bin/dnf", "/var/lib/dnf", 0, "dnf update", DateTime.UtcNow);
 var dnfAlerts = lgEngine.Process(dnfEvent, DateTime.UtcNow);
-Check("known-good L2: dnf package manager does not fire shell-spawn", dnfAlerts.Count == 0);
+Check("known-good L2: dnf package manager does not fire any rule", dnfAlerts.Count == 0);
 
 // L3: pacman package manager — spawns bash but from /usr/bin/pacman
 var pacmanEvent = new ProcessEvent(1003, 1, "init", "pacman", "/usr/bin/pacman", "/var/lib/pacman", 0, "pacman -Syu", DateTime.UtcNow);
 var pacmanAlerts = lgEngine.Process(pacmanEvent, DateTime.UtcNow);
-Check("known-good L3: pacman package manager does not fire shell-spawn", pacmanAlerts.Count == 0);
+Check("known-good L3: pacman package manager does not fire any rule", pacmanAlerts.Count == 0);
 
 // L4: apk package manager — spawns bash but from /usr/bin/apk
 var apkEvent = new ProcessEvent(1004, 1, "init", "apk", "/usr/bin/apk", "/var/lib/apk", 0, "apk update", DateTime.UtcNow);
 var apkAlerts = lgEngine.Process(apkEvent, DateTime.UtcNow);
-Check("known-good L4: apk package manager does not fire shell-spawn", apkAlerts.Count == 0);
+Check("known-good L4: apk package manager does not fire any rule", apkAlerts.Count == 0);
 
 // L5: i3 window manager — spawns bash but from /usr/bin/i3
 var i3Event = new ProcessEvent(1005, 1, "init", "i3", "/usr/bin/i3", "/usr/bin", 0, "i3-msg reload", DateTime.UtcNow);
 var i3Alerts = lgEngine.Process(i3Event, DateTime.UtcNow);
-Check("known-good L5: i3 window manager does not fire shell-spawn", i3Alerts.Count == 0);
+Check("known-good L5: i3 window manager does not fire any rule", i3Alerts.Count == 0);
 
 // L6: sway window manager — spawns bash but from /usr/bin/sway
 var swayEvent = new ProcessEvent(1006, 1, "init", "sway", "/usr/bin/sway", "/usr/bin", 0, "swaymsg reload", DateTime.UtcNow);
 var swayAlerts = lgEngine.Process(swayEvent, DateTime.UtcNow);
-Check("known-good L6: sway window manager does not fire shell-spawn", swayAlerts.Count == 0);
+Check("known-good L6: sway window manager does not fire any rule", swayAlerts.Count == 0);
 
 // L7: hyprland window manager — spawns bash but from /usr/bin/hyprland
 var hyprlandEvent = new ProcessEvent(1007, 1, "init", "hyprland", "/usr/bin/hyprland", "/usr/bin", 0, "hyprland --config /etc/hypr/hyprland.conf", DateTime.UtcNow);
 var hyprlandAlerts = lgEngine.Process(hyprlandEvent, DateTime.UtcNow);
-Check("known-good L7: hyprland window manager does not fire shell-spawn", hyprlandAlerts.Count == 0);
+Check("known-good L7: hyprland window manager does not fire any rule", hyprlandAlerts.Count == 0);
 
 // L8: update-alternatives config helper — spawns bash but from /usr/bin/update-alternatives
 var updateAlternativesEvent = new ProcessEvent(1008, 1, "init", "update-alternatives", "/usr/bin/update-alternatives", "/usr/bin", 0, "update-alternatives --install /etc/alternatives/shell", DateTime.UtcNow);
 var updateAlternativesAlerts = lgEngine.Process(updateAlternativesEvent, DateTime.UtcNow);
-Check("known-good L8: update-alternatives does not fire shell-spawn", updateAlternativesAlerts.Count == 0);
+Check("known-good L8: update-alternatives does not fire any rule", updateAlternativesAlerts.Count == 0);
 
 // L9: alternatives config helper — spawns bash but from /usr/bin/alternatives
 var alternativesEvent = new ProcessEvent(1009, 1, "init", "alternatives", "/usr/bin/alternatives", "/usr/bin", 0, "alternatives --display shell", DateTime.UtcNow);
 var alternativesAlerts = lgEngine.Process(alternativesEvent, DateTime.UtcNow);
-Check("known-good L9: alternatives does not fire shell-spawn", alternativesAlerts.Count == 0);
+Check("known-good L9: alternatives does not fire any rule", alternativesAlerts.Count == 0);
 
 // L10: systemd — spawns bash but from /usr/bin/systemd
 var systemdEvent = new ProcessEvent(1010, 1, "init", "systemd", "/usr/bin/systemd", "/usr/lib/systemd", 0, "systemd-analyze blame", DateTime.UtcNow);
 var systemdAlerts = lgEngine.Process(systemdEvent, DateTime.UtcNow);
-Check("known-good L10: systemd does not fire shell-spawn", systemdAlerts.Count == 0);
+Check("known-good L10: systemd does not fire any rule", systemdAlerts.Count == 0);
 
 // L11: cron — spawns bash but from /usr/bin/cron
 var cronEvent = new ProcessEvent(1011, 1, "init", "cron", "/usr/bin/cron", "/var/spool/cron", 0, "cron -f", DateTime.UtcNow);
 var cronAlerts = lgEngine.Process(cronEvent, DateTime.UtcNow);
-Check("known-good L11: cron does not fire shell-spawn", cronAlerts.Count == 0);
+Check("known-good L11: cron does not fire any rule", cronAlerts.Count == 0);
 
 // L12: sshd — spawns bash but from /usr/sbin/sshd
 var sshdEvent = new ProcessEvent(1012, 1, "init", "sshd", "/usr/sbin/sshd", "/usr/sbin", 0, "sshd: user@pts/0", DateTime.UtcNow);
 var sshdAlerts = lgEngine.Process(sshdEvent, DateTime.UtcNow);
-Check("known-good L12: sshd does not fire shell-spawn", sshdAlerts.Count == 0);
+Check("known-good L12: sshd does not fire any rule", sshdAlerts.Count == 0);
 
 // L13: legitimate outbound connection from quarantine (should be ignored by outbound-from-quarantine rule)
 var quarantineEvent = new NetEvent(1013, "10.0.0.1:443", "93.184.216.34", 443, "ESTABLISHED", DateTime.UtcNow);
