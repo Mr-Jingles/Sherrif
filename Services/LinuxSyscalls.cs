@@ -52,10 +52,10 @@ public static partial class LinuxSyscalls
     public const uint FAN_MARK_ADD = 0x00000000;
 
     /// <summary>fanotify mask: report every child process spawned under the marked path (the child PID is in the event).</summary>
-    public const uint FAN_EVENT_ON_CHILD = 0x20000000;
+    public const ulong FAN_EVENT_ON_CHILD = 0x20000000;
 
     /// <summary>fanotify mask: the kernel dropped events (queue overflow) — trigger a full rescan.</summary>
-    public const uint FAN_Q_OVERFLOW = 0x40000000;
+    public const ulong FAN_Q_OVERFLOW = 0x40000000;
 
     /// <summary>Fixed size of struct fanotify_event (ino + mask + flags + pid).</summary>
     public const int FANOTIFY_EVENT_SIZE = 24;
@@ -126,9 +126,16 @@ public static partial class LinuxSyscalls
     /// fanotify_mark(2): add/remove a mark on <paramref name="path"/> (or the
     /// whole filesystem when <paramref name="pid"/> is AT_FDCWD-equivalent 0
     /// and path is "/"). Returns 0 on success, -1 on error.
+    ///
+    /// NOTE: the C signature is
+    /// <c>int fanotify_mark(int fd, unsigned int flags, __u64 mask, pid_t pid, const char *pathname)</c>.
+    /// <paramref name="mask"/> is a 64-bit value (<c>__u64</c>). On x86-64 it is
+    /// passed in RDX; declaring it as a 32-bit <c>uint</c> leaves the upper 32
+    /// bits of RDX as garbage, which the kernel reads as invalid mask bits →
+    /// EINVAL (-1). It must be <c>ulong</c>.
     /// </summary>
     [LibraryImport("libc", EntryPoint = "fanotify_mark", StringMarshalling = StringMarshalling.Utf8)]
-    public static partial int FanotifyMark(int fd, uint flags, uint mask, int pid, string path);
+    public static partial int FanotifyMark(int fd, uint flags, ulong mask, int pid, string path);
 
     /// <summary>read(2): read up to <paramref name="count"/> bytes from <paramref name="fd"/> into <paramref name="buf"/>. Returns byte count, 0 on EOF, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "read")]
