@@ -58,3 +58,6 @@ nunit-*.xml
 
 .vs
 publish*
+*.csproj.user
+*.slnx.user
+*.sln.user

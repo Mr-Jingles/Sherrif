@@ -47,7 +47,7 @@ public sealed class HostService : IHostedService, IDisposable
         _engine = new BehaviorEngine(_options);
         _response = response ?? new ResponseService(new LinuxProcessKiller(), new ProcessCommandRunner(), _options);
 
-        if (sources is not null)
+        if (sources is not null && sources.Count() > 0)
         {
             _sources.AddRange(sources);
         }
