@@ -182,7 +182,7 @@ public sealed class FileWatchService : IEventSource
             {
                 // The path exists but the watch still failed (e.g. EACCES) —
                 // that is a real problem worth surfacing.
-                _logger.Warning("inotify_add_watch failed for '{0}'.", path);
+                _logger.Warning("inotify_add_watch failed for '{0}' ({1}).", path, LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
                 continue;
             }
 

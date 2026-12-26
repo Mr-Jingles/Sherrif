@@ -58,9 +58,11 @@ public sealed class FanotifyProcessSource : IEventSource
     {
         // Probe: fanotify_init + fanotify_mark on /.
         // FAN_CLASSIC (0) = classic events (one struct fanotify_event per event).
+        // Second arg (event_f_flags, kernel >= 5.8): open mode for the event
+        // file — O_RDONLY is the conventional choice.
         try
         {
-            _fd = LinuxSyscalls.FanotifyInit(LinuxSyscalls.FAN_CLASSIC);
+            _fd = LinuxSyscalls.FanotifyInit(LinuxSyscalls.FAN_CLASSIC, LinuxSyscalls.O_RDONLY);
         }
         catch (DllNotFoundException)
         {
@@ -75,7 +77,7 @@ public sealed class FanotifyProcessSource : IEventSource
 
         if (_fd < 0)
         {
-            _logger.Information("fanotify_init returned an invalid fd — polling only.");
+            _logger.Information("fanotify_init returned an invalid fd ({0}) — polling only.", LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
             return;
         }
 
@@ -90,7 +92,7 @@ public sealed class FanotifyProcessSource : IEventSource
 
         if (markResult < 0)
         {
-            _logger.Information("fanotify_mark failed — polling only (insufficient privileges?).");
+            _logger.Information("fanotify_mark failed ({0}) — polling only (insufficient privileges?).", LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
             CloseFd();
             return;
         }

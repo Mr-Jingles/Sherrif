@@ -60,6 +60,29 @@ public static partial class LinuxSyscalls
     /// <summary>Fixed size of struct fanotify_event (ino + mask + flags + pid).</summary>
     public const int FANOTIFY_EVENT_SIZE = 24;
 
+    /// <summary>open(2) flag: read-only. fanotify_init(2) requires a valid open mode in its second argument (kernel >= 5.8 / glibc >= 2.32); O_RDONLY is the conventional choice.</summary>
+    public const int O_RDONLY = 0;
+
+    /// <summary>libc __errno_location(3): returns a pointer to the thread-local errno.</summary>
+    [LibraryImport("libc", EntryPoint = "__errno_location")]
+    public static partial nint ErrnoLocation();
+
+    /// <summary>The current thread's errno. Only meaningful immediately after a failed libc call.</summary>
+    public static int Errno => Marshal.ReadInt32(ErrnoLocation());
+
+    /// <summary>Human-readable name for common errno values (falls back to the number).</summary>
+    public static string ErrnoName(int e) => e switch
+    {
+        1 => "EPERM",
+        2 => "ENOENT",
+        13 => "EACCES",
+        24 => "EMFILE",
+        28 => "ENOSPC",
+        30 => "EROFS",
+        40 => "ELOOP",
+        _ => e.ToString()
+    };
+
     /// <summary>libc kill(2): send signal <paramref name="sig"/> to process <paramref name="pid"/>. Returns 0 on success, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "kill", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int Kill(int pid, int sig);
@@ -89,9 +112,15 @@ public static partial class LinuxSyscalls
     /// fanotify_init(2): create a fanotify instance. Returns a file descriptor,
     /// or -1 on error. Requires CAP_SYS_ADMIN (or an unprivileged instance);
     /// on failure the caller treats it as "realtime detection unavailable".
+    ///
+    /// NOTE: since kernel 5.8 / glibc 2.32 the syscall takes TWO arguments —
+    /// <c>int fanotify_init(int flags, int event_f_flags)</c>. The second
+    /// argument is the open mode for the event file (O_RDONLY is conventional).
+    /// Declaring only one argument leaves RDX with garbage, which the kernel
+    /// reads as <c>event_f_flags</c> → EINVAL → -1.
     /// </summary>
     [LibraryImport("libc", EntryPoint = "fanotify_init")]
-    public static partial int FanotifyInit(int flags);
+    public static partial int FanotifyInit(int flags, int eventFFlags);
 
     /// <summary>
     /// fanotify_mark(2): add/remove a mark on <paramref name="path"/> (or the
