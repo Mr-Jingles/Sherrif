@@ -300,7 +300,7 @@ public sealed class IptablesService : IIptablesService
 
         if (expired.Count == 0)
         {
-            _logger.Debug("No expired iptables rules found.");
+            //_logger.Debug("No expired iptables rules found.");
             return;
         }
 
