@@ -169,10 +169,20 @@ public sealed class FileWatchService : IEventSource
                 continue;
             }
 
+            // The shipped config lists paths that are useful on some distros
+            // but absent on others (e.g. /var/lib/docker, /etc/ssh/sshd_config).
+            // A missing path is expected — skip it quietly.
+            if (!PathExists(path))
+            {
+                continue;
+            }
+
             var wd = LinuxSyscalls.InotifyAddWatch(_fd, path, WatchMask);
             if (wd < 0)
             {
-                _logger.Warning("inotify_add_watch failed for '{0}' (does it exist?).", path);
+                // The path exists but the watch still failed (e.g. EACCES) —
+                // that is a real problem worth surfacing.
+                _logger.Warning("inotify_add_watch failed for '{0}'.", path);
                 continue;
             }
 
@@ -180,6 +190,20 @@ public sealed class FileWatchService : IEventSource
             {
                 _watchPaths[wd] = path;
             }
+        }
+    }
+
+    /// <summary>True if the path exists as a file or directory (watch paths may be either).</summary>
+    private static bool PathExists(string path)
+    {
+        try
+        {
+            return File.Exists(path) || Directory.Exists(path);
+        }
+        catch
+        {
+            // Invalid characters or other path errors: treat as "not present".
+            return false;
         }
     }
 
