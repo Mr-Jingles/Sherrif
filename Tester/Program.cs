@@ -128,6 +128,11 @@ catch (Exception ex)
 Check("HostService.StopAsync completes", stopped);
 Check("shutdown logged", LastLogContains("Stopping service..."));
 
+// Phase 7: the fanotify realtime source probes at startup. On this (Windows)
+// test host fanotify_init throws DllNotFoundException, so the source logs
+// "polling only" and stays idle — the /proc poller remains the failsafe.
+Check("fanotify: probe failed gracefully on non-Linux (polling only)", LastLogContains("polling only"));
+
 service.Dispose();
 
 // ---------------------------------------------------------------------------
@@ -300,6 +305,18 @@ var t0 = DateTime.UtcNow;
     Check("window: net event 30 s later (window=10 s) does not fire", late.Count == 0);
 }
 
+// C9 (Phase 7): IPidTracker — the shared PID claim mechanism that lets the
+// /proc poller and the fanotify realtime source run side by side without
+// double-firing. Pure C#, runs on any host.
+{
+    var tracker = new KnownPidTracker();
+    Check("pid-tracker: first claim wins", tracker.TryMarkNew(1234));
+    Check("pid-tracker: second claim for same pid loses", !tracker.TryMarkNew(1234));
+    Check("pid-tracker: different pid still claimable", tracker.TryMarkNew(5678));
+    tracker.Forget(1234);
+    Check("pid-tracker: forgotten pid can be re-claimed", tracker.TryMarkNew(1234));
+}
+
 // ---------------------------------------------------------------------------
 // Part D: ResponseService — dry-run gating and the kill path, with a fake
 // killer standing in for libc kill(2). Drive the real service with fakes,
@@ -417,6 +434,40 @@ Check("e2e: no real kill was attempted", e2eKiller.Calls.Count == 0);
 
 await e2eService.StopAsync(e2eStopCts.Token);
 e2eService.Dispose();
+
+// Phase 7: the FanotifyProcessSource can be constructed and started/stopped
+// without crashing. On this (Windows) test host the probe fails (DllNotFound
+// Exception), so the source logs "polling only" and stays idle — the /proc
+// poller remains the failsafe. This verifies the source's graceful-degradation
+// path end-to-end.
+{
+    var fanotifySource = new FanotifyProcessSource(e2eOptions, new KnownPidTracker());
+    var fanotifyStartCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var fanotifyStopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var fanotifyStarted = false;
+    try
+    {
+        await fanotifySource.StartAsync(fanotifyStartCts.Token);
+        fanotifyStarted = true;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (FanotifyProcessSource.StartAsync threw: {ex.Message})");
+    }
+    Check("fanotify: source starts without crashing on non-Linux", fanotifyStarted);
+
+    var fanotifyStopped = false;
+    try
+    {
+        await fanotifySource.StopAsync(fanotifyStopCts.Token);
+        fanotifyStopped = true;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"  (FanotifyProcessSource.StopAsync threw: {ex.Message})");
+    }
+    Check("fanotify: source stops without crashing on non-Linux", fanotifyStopped);
+}
 
 // ---------------------------------------------------------------------------
 // Part F: scenario 2 — cron write → Quarantine. A scripted FileEvent (a cron

@@ -26,6 +26,9 @@ public sealed class HostService : IHostedService, IDisposable
     /// <summary>How often expired netblock rules are removed (TTL enforcement).</summary>
     private static readonly TimeSpan TtlCleanupInterval = TimeSpan.FromMinutes(5);
 
+    // <summary> Shared PID tracker: the /proc poller and the fanotify realtime source both claim PIDs through it, so a PID is emitted exactly once regardless of which source sees it first. </summary>
+    private static readonly IPidTracker Tracker = new KnownPidTracker();
+
     /// <summary>
     /// Production constructor: wires the real sources + response service.
     /// <paramref name="sources"/> and <paramref name="response"/> are optional
@@ -50,7 +53,8 @@ public sealed class HostService : IHostedService, IDisposable
         }
         else
         {
-            _sources.Add(new ProcessMonitorService(_options));
+            _sources.Add(new ProcessMonitorService(_options, Tracker));
+            _sources.Add(new FanotifyProcessSource(_options, Tracker));
             _sources.Add(new FileWatchService(_options));
             _sources.Add(new NetworkMonitorService(_options));
         }

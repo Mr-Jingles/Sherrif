@@ -42,6 +42,24 @@ public static partial class LinuxSyscalls
     /// <summary>poll(2) event: normal data may be read (same value as POLLIN).</summary>
     public const short POLLRDNORM = 0x0001;
 
+    // fanotify (linux/fanotify.h). FAN_EVENT_ON_CHILD requires kernel >= 4.9 and
+    // CAP_SYS_ADMIN; the probe in FanotifyProcessSource treats EPERM/EACCES/
+    // EINVAL/ENOSYS as "not supported" and falls back to polling.
+    /// <summary>fanotify_init(2) class: classic events (one struct fanotify_event per event).</summary>
+    public const int FAN_CLASSIC = 0;
+
+    /// <summary>fanotify_mark(2) flag: add the mark (0 = FAN_MARK_ADD).</summary>
+    public const uint FAN_MARK_ADD = 0x00000000;
+
+    /// <summary>fanotify mask: report every child process spawned under the marked path (the child PID is in the event).</summary>
+    public const uint FAN_EVENT_ON_CHILD = 0x20000000;
+
+    /// <summary>fanotify mask: the kernel dropped events (queue overflow) — trigger a full rescan.</summary>
+    public const uint FAN_Q_OVERFLOW = 0x40000000;
+
+    /// <summary>Fixed size of struct fanotify_event (ino + mask + flags + pid).</summary>
+    public const int FANOTIFY_EVENT_SIZE = 24;
+
     /// <summary>libc kill(2): send signal <paramref name="sig"/> to process <paramref name="pid"/>. Returns 0 on success, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "kill", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int Kill(int pid, int sig);
@@ -66,6 +84,22 @@ public static partial class LinuxSyscalls
     /// <summary>inotify_rm_watch(2): remove watch <paramref name="wd"/>. Returns 0 on success, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "inotify_rm_watch")]
     public static partial int InotifyRmWatch(int fd, int wd);
+
+    /// <summary>
+    /// fanotify_init(2): create a fanotify instance. Returns a file descriptor,
+    /// or -1 on error. Requires CAP_SYS_ADMIN (or an unprivileged instance);
+    /// on failure the caller treats it as "realtime detection unavailable".
+    /// </summary>
+    [LibraryImport("libc", EntryPoint = "fanotify_init")]
+    public static partial int FanotifyInit(int flags);
+
+    /// <summary>
+    /// fanotify_mark(2): add/remove a mark on <paramref name="path"/> (or the
+    /// whole filesystem when <paramref name="pid"/> is AT_FDCWD-equivalent 0
+    /// and path is "/"). Returns 0 on success, -1 on error.
+    /// </summary>
+    [LibraryImport("libc", EntryPoint = "fanotify_mark", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FanotifyMark(int fd, uint flags, uint mask, int pid, string path);
 
     /// <summary>read(2): read up to <paramref name="count"/> bytes from <paramref name="fd"/> into <paramref name="buf"/>. Returns byte count, 0 on EOF, -1 on error.</summary>
     [LibraryImport("libc", EntryPoint = "read")]

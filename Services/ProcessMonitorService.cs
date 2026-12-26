@@ -17,6 +17,7 @@ public sealed class ProcessMonitorService : IEventSource
 
     private readonly ILogger _logger = Log.ForContext<ProcessMonitorService>();
     private readonly SherrifOptions _options;
+    private readonly IPidTracker _tracker;
     private readonly object _gate = new();
     private readonly Dictionary<int, ProcessEvent> _known = new();
     private CancellationTokenSource? _cts;
@@ -24,9 +25,10 @@ public sealed class ProcessMonitorService : IEventSource
 
     public event Action<SherrifEvent>? EventEmitted;
 
-    public ProcessMonitorService(SherrifOptions options)
+    public ProcessMonitorService(SherrifOptions options, IPidTracker? tracker = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _tracker = tracker ?? new KnownPidTracker();
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -85,29 +87,36 @@ public sealed class ProcessMonitorService : IEventSource
                 continue;
             }
 
+            // Claim the PID through the shared tracker: if the realtime
+            // (fanotify) source already saw this PID, it owns the event and
+            // we stay silent for it.
+            if (!_tracker.TryMarkNew(pid))
+            {
+                continue;
+            }
+
             lock (_gate)
             {
-                if (!_known.ContainsKey(pid))
+                // Resolve the parent's comm now (parents are usually already known);
+                // the engine matches Condition.ParentProcess against this.
+                if (_known.TryGetValue(evt.Ppid, out var parent))
                 {
-                    // Resolve the parent's comm now (parents are usually already known);
-                    // the engine matches Condition.ParentProcess against this.
-                    if (_known.TryGetValue(evt.Ppid, out var parent))
-                    {
-                        evt = evt with { ParentName = parent.Name };
-                    }
-
-                    _known[pid] = evt;
-                    newEvents.Add(evt);
+                    evt = evt with { ParentName = parent.Name };
                 }
+
+                _known[pid] = evt;
+                newEvents.Add(evt);
             }
         }
 
-        // Prune dead PIDs so the tree doesn't grow unbounded.
+        // Prune dead PIDs so the tree doesn't grow unbounded, and release
+        // their claims so a reused PID can be claimed again.
         lock (_gate)
         {
             foreach (var pid in _known.Keys.Where(k => !ProcEntryExists(k)).ToList())
             {
                 _known.Remove(pid);
+                _tracker.Forget(pid);
             }
         }
 

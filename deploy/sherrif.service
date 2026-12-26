@@ -19,9 +19,9 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=false   # must stay false: we monitor execs
-# Sherrif needs: CAP_KILL (kill), CAP_NET_ADMIN (iptables), read /proc
-AmbientCapabilities=CAP_KILL CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_KILL CAP_NET_ADMIN
+# Sherrif needs: CAP_KILL (kill), CAP_NET_ADMIN (iptables), CAP_SYS_ADMIN (fanotify), read /proc
+AmbientCapabilities=CAP_KILL CAP_NET_ADMIN CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_KILL CAP_NET_ADMIN CAP_SYS_ADMIN
 
 [Install]
 WantedBy=multi-user.target
