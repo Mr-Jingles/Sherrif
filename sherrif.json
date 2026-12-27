@@ -86,6 +86,9 @@
           "args": ".*-X.*POST.*|.*@.*\\.com.*|.*-d.*|.*-F.*"
         }
       ],
+      "ignorePaths": [
+        "^/home/.*$"
+      ],
       "window": "00:00:30",
       "minMatches": 1
     },

@@ -27,6 +27,12 @@
     <None Remove="Tester\**" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>    
+</PropertyGroup>
+
+
   <ItemGroup>
     <None Update="deploy\sherrif.service">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
