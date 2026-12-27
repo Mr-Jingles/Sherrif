@@ -17,7 +17,7 @@ namespace Sherrif.Services;
 /// On <c>FAN_Q_OVERFLOW</c> (kernel dropped events) we re-add the mark so we
 /// don't miss the next burst.
 /// </summary>
-public sealed class FanotifyProcessSource : IEventSource
+public sealed class FanotifyProcessService : IEventSource
 {
     /// <summary>Read buffer: room for several fanotify events (24 bytes each) per read.</summary>
     private const int ReadBufferSize = 8192;
@@ -25,7 +25,7 @@ public sealed class FanotifyProcessSource : IEventSource
     /// <summary>poll(2) timeout: short enough to keep shutdown responsive, long enough to avoid busy-waiting.</summary>
     private const int PollTimeoutMs = 500;
 
-    private readonly ILogger _logger = Log.ForContext<FanotifyProcessSource>();
+    private readonly ILogger _logger = Log.ForContext<FanotifyProcessService>();
     private readonly SherrifOptions _options;
     private readonly IPidTracker _tracker;
     private int _fd = -1;
@@ -35,7 +35,7 @@ public sealed class FanotifyProcessSource : IEventSource
 
     public event Action<SherrifEvent>? EventEmitted;
 
-    public FanotifyProcessSource(SherrifOptions options, IPidTracker tracker)
+    public FanotifyProcessService(SherrifOptions options, IPidTracker tracker)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
@@ -97,7 +97,7 @@ public sealed class FanotifyProcessSource : IEventSource
             return;
         }
 
-        _logger.Information("Fanotify process source started (realtime child detection).");
+        _logger.Information("Fanotify process service started (realtime child detection).");
 
         var buffer = new byte[ReadBufferSize];
         _pollFd = new PollFd { Fd = _fd, Events = LinuxSyscalls.POLLRDNORM };
@@ -170,7 +170,7 @@ public sealed class FanotifyProcessSource : IEventSource
         finally
         {
             CloseFd();
-            _logger.Information("Fanotify process source stopped.");
+            _logger.Information("Fanotify process service stopped.");
         }
     }
 

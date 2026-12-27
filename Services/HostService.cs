@@ -54,7 +54,7 @@ public sealed class HostService : IHostedService, IDisposable
         else
         {
             _sources.Add(new ProcessMonitorService(_options, Tracker));
-            _sources.Add(new FanotifyProcessSource(_options, Tracker));
+            _sources.Add(new FanotifyProcessService(_options, Tracker));
             _sources.Add(new FileWatchService(_options));
             _sources.Add(new NetworkMonitorService(_options));
         }

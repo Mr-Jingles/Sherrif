@@ -441,13 +441,13 @@ e2eService.Dispose();
 // poller remains the failsafe. This verifies the source's graceful-degradation
 // path end-to-end.
 {
-    var fanotifySource = new FanotifyProcessSource(e2eOptions, new KnownPidTracker());
+    var fanotifyService = new FanotifyProcessService(e2eOptions, new KnownPidTracker());
     var fanotifyStartCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     var fanotifyStopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     var fanotifyStarted = false;
     try
     {
-        await fanotifySource.StartAsync(fanotifyStartCts.Token);
+        await fanotifyService.StartAsync(fanotifyStartCts.Token);
         fanotifyStarted = true;
     }
     catch (Exception ex)
@@ -459,7 +459,7 @@ e2eService.Dispose();
     var fanotifyStopped = false;
     try
     {
-        await fanotifySource.StopAsync(fanotifyStopCts.Token);
+        await fanotifyService.StopAsync(fanotifyStopCts.Token);
         fanotifyStopped = true;
     }
     catch (Exception ex)
