@@ -49,13 +49,13 @@ public static partial class LinuxSyscalls
     public const int FAN_CLASSIC = 0;
 
     /// <summary>fanotify_mark(2) flag: add the mark (0 = FAN_MARK_ADD).</summary>
-    public const uint FAN_MARK_ADD = 0x00000000;
+    public const uint FAN_MARK_ADD = 0x00000001;
 
     /// <summary>fanotify mask: report every child process spawned under the marked path (the child PID is in the event).</summary>
-    public const ulong FAN_EVENT_ON_CHILD = 0x20000000;
+    public const ulong FAN_EVENT_ON_CHILD = 0x08000000;
 
     /// <summary>fanotify mask: the kernel dropped events (queue overflow) — trigger a full rescan.</summary>
-    public const ulong FAN_Q_OVERFLOW = 0x40000000;
+    public const ulong FAN_Q_OVERFLOW = 0x00004000;
 
     /// <summary>Fixed size of struct fanotify_event (ino + mask + flags + pid).</summary>
     public const int FANOTIFY_EVENT_SIZE = 24;
