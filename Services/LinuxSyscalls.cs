@@ -48,8 +48,13 @@ public static partial class LinuxSyscalls
     /// <summary>fanotify_init(2) class: classic events (one struct fanotify_event per event).</summary>
     public const int FAN_CLASSIC = 0;
 
-    /// <summary>fanotify_mark(2) flag: add the mark (0 = FAN_MARK_ADD).</summary>
+    /// <summary>fanotify_mark(2) flag: add the mark.</summary>
     public const uint FAN_MARK_ADD = 0x00000001;
+
+    /// <summary>fanotify_mark(2) flag: mark the mount point (required for FAN_EVENT_ON_CHILD; without it the mark is added but no child events are delivered).</summary>
+    public const uint FAN_MARK_MOUNT = 0x00000010;
+
+    public const uint FAN_OPEN_EXEC = 0x00001000;
 
     /// <summary>fanotify mask: report every child process spawned under the marked path (the child PID is in the event).</summary>
     public const ulong FAN_EVENT_ON_CHILD = 0x08000000;

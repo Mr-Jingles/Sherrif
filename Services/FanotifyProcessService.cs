@@ -81,13 +81,15 @@ public sealed class FanotifyProcessService : IEventSource
             return;
         }
 
+        //we need to get all the mounts from /proc/mounts and make sure we add the mark to each one. - FUTURE DEVELOPMENT
+
         // Mark the root filesystem for FAN_EVENT_ON_CHILD.
         // FAN_MARK_ADD (0) = add the mark.
         var markResult = LinuxSyscalls.FanotifyMark(
             _fd,
-            LinuxSyscalls.FAN_MARK_ADD,
-            LinuxSyscalls.FAN_EVENT_ON_CHILD,
-            0, // AT_FDCWD-equivalent: mark by path
+            LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
+            LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
+            -100, // AT_FDCWD-equivalent: mark by path
             "/");
 
         if (markResult < 0)
@@ -156,9 +158,9 @@ public sealed class FanotifyProcessService : IEventSource
                     _logger.Warning("fanotify queue overflow — re-adding mark.");
                     LinuxSyscalls.FanotifyMark(
                         _fd,
-                        LinuxSyscalls.FAN_MARK_ADD,
-                        LinuxSyscalls.FAN_EVENT_ON_CHILD,
-                        0,
+                        LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
+                        LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
+                        -100,
                         "/");
                 }
             }
@@ -294,7 +296,7 @@ public sealed class FanotifyProcessService : IEventSource
                 overflow = true;
             }
 
-            if ((mask & LinuxSyscalls.FAN_EVENT_ON_CHILD) != 0)
+            if ((mask & (LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD)) != 0)
             {
                 pids.Add(pid);
             }
