@@ -6,9 +6,12 @@ namespace Sherrif.Services;
 /// Realtime process detection via fanotify <c>FAN_EVENT_ON_CHILD</c> (libc P/Invoke).
 /// The kernel reports every child process the moment it is spawned — no polling.
 ///
-/// On startup we probe: <c>fanotify_init</c> + <c>fanotify_mark</c> on <c>/</c>.
-/// If either fails (EPERM, ENOSYS, non-Linux) we log "polling only" and stay idle;
-/// the /proc poller (<see cref="ProcessMonitorService"/>) remains the failsafe.
+/// On startup we probe: <c>fanotify_init</c>, then read <c>/proc/mounts</c>
+/// and <c>fanotify_mark</c> each mount point (a <c>FAN_MARK_MOUNT</c> mark only
+/// covers its own mount, so <c>/</c> alone would miss every other volume).
+/// If init fails or no mount can be marked (EPERM, ENOSYS, non-Linux) we log
+/// "polling only" and stay idle; the /proc poller
+/// (<see cref="ProcessMonitorService"/>) remains the failsafe.
 ///
 /// Dedup: before emitting, we call <see cref="IPidTracker.TryMarkNew"/>. If the
 /// poller already claimed the PID, we skip. This is what lets both sources run
@@ -29,6 +32,7 @@ public sealed class FanotifyProcessService : IEventSource
     private readonly SherrifOptions _options;
     private readonly IPidTracker _tracker;
     private int _fd = -1;
+    private List<string> _mountPoints = new(); // mount points we added FAN_MARK_MOUNT marks to
     private PollFd _pollFd; // field (not local) so its address is stable across awaits
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -81,25 +85,54 @@ public sealed class FanotifyProcessService : IEventSource
             return;
         }
 
-        //we need to get all the mounts from /proc/mounts and make sure we add the mark to each one. - FUTURE DEVELOPMENT
-
-        // Mark the root filesystem for FAN_EVENT_ON_CHILD.
-        // FAN_MARK_ADD (0) = add the mark.
-        var markResult = LinuxSyscalls.FanotifyMark(
-            _fd,
-            LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
-            LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
-            -100, // AT_FDCWD-equivalent: mark by path
-            "/");
-
-        if (markResult < 0)
+        // A FAN_MARK_MOUNT mark only covers its own mount, so marking "/" alone
+        // misses every other mount (separate volumes, containers, tmpfs, ...).
+        // Read /proc/mounts and add a mark to each mount point.
+        var mountPoints = ReadMountPoints();
+        if (mountPoints.Count == 0)
         {
-            _logger.Information("fanotify_mark failed ({0}) — polling only (insufficient privileges?).", LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
+            _logger.Information("No mount points found in /proc/mounts — polling only.");
             CloseFd();
             return;
         }
 
-        _logger.Information("Fanotify process service started (realtime child detection).");
+        var marked = 0;
+        var failed = 0;
+        foreach (var mount in mountPoints)
+        {
+            // FAN_MARK_ADD | FAN_MARK_MOUNT: add a per-mount mark for
+            // FAN_OPEN_EXEC | FAN_EVENT_ON_CHILD.
+            var markResult = LinuxSyscalls.FanotifyMark(
+                _fd,
+                LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
+                LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
+                -100, // AT_FDCWD-equivalent: mark by path
+                mount);
+
+            if (markResult < 0)
+            {
+                failed++;
+                _logger.Debug("fanotify_mark failed for {0} ({1}).", mount, LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
+                continue;
+            }
+
+            marked++;
+            _mountPoints.Add(mount);
+        }
+
+        if (marked == 0)
+        {
+            _logger.Information("fanotify_mark failed on every mount point ({0}) — polling only (insufficient privileges?).", LinuxSyscalls.ErrnoName(LinuxSyscalls.Errno));
+            CloseFd();
+            return;
+        }
+
+        if (failed > 0)
+        {
+            _logger.Warning("fanotify_mark failed for {0} of {1} mount points.", failed, mountPoints.Count);
+        }
+
+        _logger.Information("Fanotify process service started (realtime process detection, {0} mount points marked).", marked);
 
         var buffer = new byte[ReadBufferSize];
         _pollFd = new PollFd { Fd = _fd, Events = LinuxSyscalls.POLLRDNORM };
@@ -153,15 +186,18 @@ public sealed class FanotifyProcessService : IEventSource
 
                 if (overflow)
                 {
-                    // The kernel dropped events: re-add the mark so we don't
+                    // The kernel dropped events: re-add the marks so we don't
                     // miss the next burst.
-                    _logger.Warning("fanotify queue overflow — re-adding mark.");
-                    LinuxSyscalls.FanotifyMark(
-                        _fd,
-                        LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
-                        LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
-                        -100,
-                        "/");
+                    _logger.Warning("fanotify queue overflow — re-adding marks ({0} mount points).", _mountPoints.Count);
+                    foreach (var mount in _mountPoints)
+                    {
+                        LinuxSyscalls.FanotifyMark(
+                            _fd,
+                            LinuxSyscalls.FAN_MARK_ADD | LinuxSyscalls.FAN_MARK_MOUNT,
+                            LinuxSyscalls.FAN_OPEN_EXEC | LinuxSyscalls.FAN_EVENT_ON_CHILD,
+                            -100,
+                            mount);
+                    }
                 }
             }
         }
@@ -175,6 +211,98 @@ public sealed class FanotifyProcessService : IEventSource
             _logger.Information("Fanotify process service stopped.");
         }
     }
+
+    /// <summary>
+    /// Reads /proc/mounts and returns the mount points to mark.
+    /// Format per line: <c>device mountpoint fstype options dump pass</c>.
+    /// Pseudo-filesystems (proc, sysfs, cgroup, ...) are skipped — nothing
+    /// executable lives on them. Mount points may contain escaped whitespace
+    /// (\040, \011, \012) which we unescape.
+    /// </summary>
+    private static List<string> ReadMountPoints()
+    {
+        var mounts = new List<string>();
+        try
+        {
+            foreach (var line in File.ReadLines("/proc/mounts"))
+            {
+                var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length < 3)
+                {
+                    continue;
+                }
+
+                // Skip pseudo-filesystems: no executables can live on them.
+                if (PseudoFileSystems.Contains(fields[2], StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                var mountPoint = UnescapeMountPoint(fields[1]);
+                if (mountPoint.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!mounts.Contains(mountPoint, StringComparer.Ordinal))
+                {
+                    mounts.Add(mountPoint);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // /proc/mounts unreadable (non-Linux host): caller falls back to polling.
+        }
+
+        return mounts;
+    }
+
+    /// <summary>
+    /// Unescapes the octal escapes the kernel uses in /proc/mounts for
+    /// whitespace: \040 (space), \011 (tab), \012 (newline).
+    /// </summary>
+    private static string UnescapeMountPoint(string raw)
+    {
+        if (raw.IndexOf('\\') < 0)
+        {
+            return raw;
+        }
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\\' && i + 3 < raw.Length && raw[i + 1] == '0')
+            {
+                var code = raw[i + 2] - '0';
+                if (code >= 0 && code <= 7)
+                {
+                    code = code * 8 + (raw[i + 3] - '0');
+                    if (code >= 0 && code <= 7)
+                    {
+                        sb.Append((char)code);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+
+            sb.Append(raw[i]);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Filesystem types that never hold executables (kernel virtual filesystems).
+    /// </summary>
+    private static readonly HashSet<string> PseudoFileSystems = new(StringComparer.Ordinal)
+    {
+        "proc", "sysfs", "cgroup", "cgroup2", "devtmpfs", "devpts", "mqueue",
+        "hugetlbfs", "securityfs", "debugfs", "tracefs", "pstore", "bpf",
+        "configfs", "fusectl", "autofs", "binfmt_misc", "nsfs", "rpc_pipefs",
+        "sunrpc", "efivars", "ramfs", "selinuxfs", "fuse.portal", "swap",
+    };
 
     /// <summary>
     /// Handles a single child PID from a fanotify event: claims it through the
