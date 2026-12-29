@@ -1,3 +1,4 @@
+using Sherrif.Interfaces;
 using System.Diagnostics;
 
 namespace Sherrif.Services;
@@ -6,12 +7,6 @@ namespace Sherrif.Services;
 public sealed record CommandResult(int ExitCode, string StandardOutput, string StandardError)
 {
     public bool Success => ExitCode == 0;
-}
-
-/// <summary>Executes external commands (mv, chmod, iptables) via <see cref="Process"/> and captures output.</summary>
-public interface ICommandRunner
-{
-    Task<CommandResult> RunAsync(string fileName, IEnumerable<string> arguments, bool supressOutput = false, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

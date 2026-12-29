@@ -1,4 +1,5 @@
 using System.Text;
+using Sherrif.Interfaces;
 using Sherrif.Models;
 
 namespace Sherrif.Services;

@@ -1,3 +1,4 @@
+using Sherrif.Interfaces;
 using Sherrif.Models;
 
 namespace Sherrif.Services;

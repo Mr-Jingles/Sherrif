@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Sherrif.Interfaces;
 
 namespace Sherrif.Services;
 

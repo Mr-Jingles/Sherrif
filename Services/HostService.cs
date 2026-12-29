@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Sherrif.Interfaces;
 using Sherrif.Models;
 
 namespace Sherrif.Services;

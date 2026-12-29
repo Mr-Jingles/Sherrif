@@ -1,6 +1,6 @@
 using Sherrif.Models;
 
-namespace Sherrif.Services;
+namespace Sherrif.Interfaces;
 
 /// <summary>
 /// Common shape for every event source (process, file, network). Sources are

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Sherrif;
+using Sherrif.Interfaces;
 using Sherrif.Models;
 using Sherrif.Services;
 
