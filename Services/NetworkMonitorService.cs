@@ -291,7 +291,14 @@ public sealed class NetworkMonitorService : IEventSource
         // freshly rebuilt cache.
         if (Interlocked.Exchange(ref _rebuildInProgress, 1) == 0)
         {
-            _ = Task.Run(() => RebuildInodeToPidMap());
+            //wait for Task to complete
+            Task.Run(() => RebuildInodeToPidMap()).RunSynchronously();
+            
+            //check again - after known rebuild
+            if (_inodeToPid.TryGetValue(inode, out var cached))
+            {
+                return (cached, null);
+            }
         }
 
         return (null, null);
