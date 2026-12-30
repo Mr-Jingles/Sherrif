@@ -366,24 +366,6 @@ public sealed class NetworkMonitorService : IEventSource
         }
     }
 
-    /// <summary>
-    /// Resolves the process path for a given PID via <c>/proc/&lt;pid&gt;/exe</c>.
-    /// Returns null if the PID is not found or the link cannot be resolved.
-    /// </summary>
-    private static string? ResolveProcessPath(int pid)
-    {
-        try
-        {
-            var exePath = Path.Combine("/proc", pid.ToString(), "exe");
-            var linkTarget = new FileInfo(exePath).LinkTarget;
-            return linkTarget ?? null;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
     private void Raise(SherrifEvent evt)
     {
         var handler = EventEmitted;

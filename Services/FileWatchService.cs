@@ -33,6 +33,8 @@ public sealed class FileWatchService : IEventSource
     private readonly SherrifOptions _options;
     private readonly object _gate = new();
     private readonly Dictionary<int, string> _watchPaths = new(); // wd → watched dir
+    private readonly Dictionary<string, int> _pathToPid = new(); // file path → pid holding it open
+    private int _rebuildInProgress;
     private int _fd = -1;
     private PollFd _pollFd; // field (not local) so its address is stable across awaits
     private CancellationTokenSource? _cts;
@@ -284,7 +286,10 @@ public sealed class FileWatchService : IEventSource
 
                 if (fullPath is not null)
                 {
-                    events.Add(new FileEvent(fullPath, MaskName(mask), null, null));
+                    // inotify events carry no pid/uid — attribute the event to the
+                    // process holding the file open (see M10/M11 in the Tester).
+                    var (pid, uid) = ResolvePidAndUid(fullPath);
+                    events.Add(new FileEvent(fullPath, MaskName(mask), pid, uid));
                 }
             }
 
@@ -302,6 +307,87 @@ public sealed class FileWatchService : IEventSource
         if ((mask & LinuxSyscalls.IN_ATTRIB) != 0) return "ATTRIB";
         if ((mask & LinuxSyscalls.IN_MOVED_TO) != 0) return "MOVED_TO";
         return "OTHER";
+    }
+
+    /// <summary>
+    /// Resolves the pid/uid responsible for a file event. inotify reports
+    /// neither, so the event is attributed to the process that currently has
+    /// the file open (scanning /proc/&lt;pid&gt;/fd), mirroring
+    /// <see cref="NetworkMonitorService"/>. Best effort: a process that already
+    /// closed the file resolves to (null, null).
+    /// </summary>
+    private (int? Pid, int? Uid) ResolvePidAndUid(string fullPath)
+    {
+        lock (_gate)
+        {
+            if (_pathToPid.TryGetValue(fullPath, out var pid))
+            {
+                return (pid, ProcReader.ReadUid(pid));
+            }
+        }
+
+        // Cache miss: rebuild the map once (another thread may already be doing it).
+        if (Interlocked.Exchange(ref _rebuildInProgress, 1) == 0)
+        {
+            try
+            {
+                Task.Run(() => RebuildPathToPidMap()).RunSynchronously();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _rebuildInProgress, 0);
+            }
+        }
+
+        lock (_gate)
+        {
+            int pid = 0;
+            if (_pathToPid.TryGetValue(fullPath, out pid))
+            {
+                return (pid, ProcReader.ReadUid(pid));
+            }
+        }
+
+        return (null, null);
+    }
+
+    /// <summary>
+    /// Rebuilds the file-path → pid map by scanning every process's open file
+    /// descriptors. Only real file targets are kept (skips socket:[, pipe:[,
+    /// anon_inode:, ...).
+    /// </summary>
+    private void RebuildPathToPidMap()
+    {
+        var map = new Dictionary<string, int>();
+
+        foreach (var procDir in ProcReader.SafeEnumerate("/proc"))
+        {
+            var name = Path.GetFileName(procDir);
+            if (!int.TryParse(name, out var pid))
+            {
+                continue; // not a process dir
+            }
+
+            foreach (var fd in ProcReader.SafeEnumerate(Path.Combine(procDir, "fd")))
+            {
+                var target = ProcReader.ReadLinkTarget(fd);
+                if (!target.StartsWith("/", StringComparison.Ordinal))
+                {
+                    continue; // socket:[, pipe:[, anon_inode:, ...
+                }
+
+                map.TryAdd(target, pid);
+            }
+        }
+
+        lock (_gate)
+        {
+            _pathToPid.Clear();
+            foreach (var (path, pid) in map)
+            {
+                _pathToPid[path] = pid;
+            }
+        }
     }
 
     private void Raise(SherrifEvent evt)
