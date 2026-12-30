@@ -318,36 +318,42 @@ public sealed class FileWatchService : IEventSource
     /// </summary>
     private (int? Pid, int? Uid) ResolvePidAndUid(string fullPath)
     {
-        lock (_gate)
+        try
         {
-            if (_pathToPid.TryGetValue(fullPath, out var pid))
+            lock (_gate)
             {
-                return (pid, ProcReader.ReadUid(pid));
+                if (_pathToPid.TryGetValue(fullPath, out var pid))
+                {
+                    return (pid, ProcReader.ReadUid(pid));
+                }
+            }
+
+            // Cache miss: rebuild the map once (another thread may already be doing it).
+            if (Interlocked.Exchange(ref _rebuildInProgress, 1) == 0)
+            {
+                try
+                {
+                    Task.Run(() => RebuildPathToPidMap()).Wait();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _rebuildInProgress, 0);
+                }
+            }
+
+            lock (_gate)
+            {
+                int pid = 0;
+                if (_pathToPid.TryGetValue(fullPath, out pid))
+                {
+                    return (pid, ProcReader.ReadUid(pid));
+                }
             }
         }
-
-        // Cache miss: rebuild the map once (another thread may already be doing it).
-        if (Interlocked.Exchange(ref _rebuildInProgress, 1) == 0)
+        catch (Exception ex)
         {
-            try
-            {
-                Task.Run(() => RebuildPathToPidMap()).RunSynchronously();
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _rebuildInProgress, 0);
-            }
+            _logger.Error("FileWatchService Exception {0}", ex);
         }
-
-        lock (_gate)
-        {
-            int pid = 0;
-            if (_pathToPid.TryGetValue(fullPath, out pid))
-            {
-                return (pid, ProcReader.ReadUid(pid));
-            }
-        }
-
         return (null, null);
     }
 
