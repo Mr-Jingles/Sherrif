@@ -33,7 +33,7 @@ public sealed class IptablesOptions
     /// <summary>Executable for IPv6 rules (e.g., ip6tables).</summary>
     public string Ip6Executable { get; set; } = "ip6tables";
 
-    public string Chain { get; set; } = "INPUT";
+    public string Chain { get; set; } = "OUTPUT";
 
     public string RuleTarget { get; set; } = "DROP";
 
@@ -130,7 +130,7 @@ public sealed class IptablesService : IIptablesService
             result = await _runner.RunAsync(executable, new[]
             {
                 "-I", _options.Chain,
-                "-s", ip,
+                "-d", ip,
                 "-m", "comment", "--comment", BuildComment(ip),
                 "-j", _options.RuleTarget,
             }, attempt > 1, cancellationToken).ConfigureAwait(false);
@@ -177,7 +177,7 @@ public sealed class IptablesService : IIptablesService
         int loopCount = 0;
         bool success = false;
 
-        // Match on source + comment so we only ever remove Sherrif's own rule.
+        // Match on destination + comment so we only ever remove Sherrif's own rule.
         // If multiple identical rules exist (e.g. two rules for the same IP added in quick succession),
         // each deletion removes one matching entry. Loop while deletions succeed to ensure all duplicates are removed.
         do
@@ -187,7 +187,7 @@ public sealed class IptablesService : IIptablesService
             var result = await _runner.RunAsync(executable, new[]
             {
                 "-D", _options.Chain,
-                "-s", ip,
+                "-d", ip,
                 "-m", "comment", "--comment", BuildComment(ip),
                 "-j", _options.RuleTarget,
             }, loopCount > 1, cancellationToken).ConfigureAwait(false);
@@ -243,7 +243,7 @@ public sealed class IptablesService : IIptablesService
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             for (var i = 0; i + 1 < parts.Length; i++)
             {
-                if (parts[i] != "-s")
+                if (parts[i] != "-d")
                 {
                     continue;
                 }
@@ -313,7 +313,7 @@ public sealed class IptablesService : IIptablesService
             var result = await _runner.RunAsync(executable, new[]
             {
                 "-D", _options.Chain,
-                "-s", ip,
+                "-d", ip,
                 "-m", "comment", "--comment", BuildComment(ip),
                 "-j", _options.RuleTarget,
             }, false, cancellationToken).ConfigureAwait(false);

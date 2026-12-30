@@ -582,11 +582,11 @@ await s3Service.StartAsync(s3StartCts.Token);
 await Task.Delay(400);
 
 Check("scenario3: alert was raised through the pipeline", LastLogContains("ALERT rule=beacon"));
-Check("scenario3: netblock was dispatched (iptables -I INPUT recorded)",
+Check("scenario3: netblock was dispatched (iptables -I OUTPUT recorded)",
     s3Runner.Invocations.Any(i => i.FileName == "iptables" &&
         i.Args.Count == 10 &&
-        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
-        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[0] == "-I" && i.Args[1] == "OUTPUT" &&
+        i.Args[2] == "-d" && i.Args[3] == "203.0.113.9" &&
         i.Args[4] == "-m" && i.Args[5] == "comment" &&
         i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
         i.Args[8] == "-j" && i.Args[9] == "DROP"));
@@ -664,7 +664,7 @@ s4Service.Dispose();
 
 // ---------------------------------------------------------------------------
 // Part I: IptablesService — direct checks of the jail/unjail/list state
-// machine, driven by a runner that returns canned `iptables -S INPUT` output
+// machine, driven by a runner that returns canned `iptables -S OUTPUT` output
 // (so IsJailed/GetJailedIps see a consistent chain state across calls).
 // ---------------------------------------------------------------------------
 
@@ -675,15 +675,15 @@ var jailOk = await ipt.JailAsync("203.0.113.9");
 Check("iptables: JailAsync inserts a sherrif:-commented DROP rule",
     jailOk && iptRunner.Invocations.Any(i => i.FileName == "iptables" &&
         i.Args.Count == 10 &&
-        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
-        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[0] == "-I" && i.Args[1] == "OUTPUT" &&
+        i.Args[2] == "-d" && i.Args[3] == "203.0.113.9" &&
         i.Args[4] == "-m" && i.Args[5] == "comment" &&
         i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
         i.Args[8] == "-j" && i.Args[9] == "DROP"));
 
 // Simulate the chain now carrying the rule: a second JailAsync must be a no-op.
-iptRunner.ListOutput = "iptables: Chain INPUT (policy ACCEPT)\n" +
-    "-A INPUT -s 203.0.113.9/32 -m comment --comment sherrif:203.0.113.9 -j DROP\n";
+iptRunner.ListOutput = "iptables: Chain OUTPUT (policy ACCEPT)\n" +
+    "-A OUTPUT -d 203.0.113.9/32 -m comment --comment sherrif:203.0.113.9 -j DROP\n";
 Check("iptables: IsJailedAsync sees the sherrif: rule", await ipt.IsJailedAsync("203.0.113.9"));
 var insertsBefore = iptRunner.Invocations.Count(i => i.Args.Count > 0 && i.Args[0] == "-I");
 var alreadyJailed = await ipt.JailAsync("203.0.113.9");
@@ -695,18 +695,18 @@ var unjailOk = await ipt.UnjailAsync("203.0.113.9");
 Check("iptables: UnjailAsync removes the sherrif: rule",
     unjailOk && iptRunner.Invocations.Any(i => i.FileName == "iptables" &&
         i.Args.Count == 10 &&
-        i.Args[0] == "-D" && i.Args[1] == "INPUT" &&
-        i.Args[2] == "-s" && i.Args[3] == "203.0.113.9" &&
+        i.Args[0] == "-D" && i.Args[1] == "OUTPUT" &&
+        i.Args[2] == "-d" && i.Args[3] == "203.0.113.9" &&
         i.Args[4] == "-m" && i.Args[5] == "comment" &&
         i.Args[6] == "--comment" && i.Args[7] == "sherrif:203.0.113.9" &&
         i.Args[8] == "-j" && i.Args[9] == "DROP"));
 
 // GetJailedIps parses both v4 and v6 chains and ignores foreign rules.
-iptRunner.ListOutput = "iptables: Chain INPUT (policy ACCEPT)\n" +
-    "-A INPUT -s 198.51.100.7/32 -m comment --comment sherrif:198.51.100.7 -j DROP\n" +
-    "-A INPUT -s 192.0.2.10/32 -m comment --comment other-tool -j DROP\n";
-iptRunner.ListOutput6 = "ip6tables: Chain INPUT (policy ACCEPT)\n" +
-    "-A INPUT -s 2001:db8::5/128 -m comment --comment sherrif:2001:db8::5 -j DROP\n";
+iptRunner.ListOutput = "iptables: Chain OUTPUT (policy ACCEPT)\n" +
+    "-A OUTPUT -d 198.51.100.7/32 -m comment --comment sherrif:198.51.100.7 -j DROP\n" +
+    "-A OUTPUT -d 192.0.2.10/32 -m comment --comment other-tool -j DROP\n";
+iptRunner.ListOutput6 = "ip6tables: Chain OUTPUT (policy ACCEPT)\n" +
+    "-A OUTPUT -d 2001:db8::5/128 -m comment --comment sherrif:2001:db8::5 -j DROP\n";
 var jailed = await ipt.GetJailedIpsAsync();
 Check("iptables: GetJailedIpsAsync lists sherrif: rules from v4 + v6 chains",
     jailed.Count == 2 && jailed.Contains("198.51.100.7") && jailed.Contains("2001:db8::5"));
@@ -719,8 +719,8 @@ var v6Ok = await v6Ipt.JailAsync("2001:db8::5");
 Check("iptables: IPv6 jail uses ip6tables",
     v6Ok && v6Runner.Invocations.Any(i => i.FileName == "ip6tables" &&
         i.Args.Count == 10 &&
-        i.Args[0] == "-I" && i.Args[1] == "INPUT" &&
-        i.Args[2] == "-s" && i.Args[3] == "2001:db8::5" &&
+        i.Args[0] == "-I" && i.Args[1] == "OUTPUT" &&
+        i.Args[2] == "-d" && i.Args[3] == "2001:db8::5" &&
         i.Args[6] == "--comment" && i.Args[7] == "sherrif:2001:db8::5" &&
         i.Args[8] == "-j" && i.Args[9] == "DROP"));
 
@@ -1319,7 +1319,7 @@ internal sealed class RecordingCommandRunner : ICommandRunner
 
 /// <summary>
 /// Like <see cref="RecordingCommandRunner"/> but also returns canned
-/// `iptables -S INPUT` / `ip6tables -S INPUT` output, so the IptablesService
+/// `iptables -S OUTPUT` / `ip6tables -S OUTPUT` output, so the IptablesService
 /// state checks (IsJailed / GetJailedIps) see a consistent chain state across
 /// calls.
 /// </summary>
@@ -1327,10 +1327,10 @@ internal sealed class CannedCommandRunner : ICommandRunner
 {
     public List<(string FileName, List<string> Args)> Invocations { get; } = new();
 
-    /// <summary>Stdout returned for `iptables -S INPUT`.</summary>
+    /// <summary>Stdout returned for `iptables -S OUTPUT`.</summary>
     public string ListOutput { get; set; } = string.Empty;
 
-    /// <summary>Stdout returned for `ip6tables -S INPUT`.</summary>
+    /// <summary>Stdout returned for `ip6tables -S OUTPUT`.</summary>
     public string ListOutput6 { get; set; } = string.Empty;
 
     public Task<CommandResult> RunAsync(string fileName, IEnumerable<string> arguments, bool supressOutput = false, CancellationToken cancellationToken = default)
@@ -1338,7 +1338,7 @@ internal sealed class CannedCommandRunner : ICommandRunner
         var args = arguments.ToList();
         Invocations.Add((fileName, args));
 
-        if (args.Count >= 2 && args[0] == "-S" && args[1] == "INPUT")
+        if (args.Count >= 2 && args[0] == "-S" && args[1] == "OUTPUT")
         {
             var output = fileName == "ip6tables" ? ListOutput6 : ListOutput;
             return Task.FromResult(new CommandResult(0, output, string.Empty));
