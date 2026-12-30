@@ -369,7 +369,12 @@ public sealed class FanotifyProcessService : IEventSource
                 // leave empty
             }
 
-            return new ProcessEvent(pid, ppid, string.Empty, comm,
+            // Resolve the parent's comm at event time: the parent may not be
+            // in any cache (e.g. it was spawned before we started, or the
+            // poller never claimed it), so read /proc/<ppid>/comm directly.
+            var parentName = ProcReader.ReadComm(ppid);
+
+            return new ProcessEvent(pid, ppid, parentName, comm,
                 ReadLinkTarget(Path.Combine(procDir, "exe")),
                 ReadLinkTarget(Path.Combine(procDir, "cwd")),
                 uid, args, nowUtc);

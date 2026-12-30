@@ -98,11 +98,24 @@ public sealed class ProcessMonitorService : IEventSource
 
             lock (_gate)
             {
-                // Resolve the parent's comm now (parents are usually already known);
-                // the engine matches Condition.ParentProcess against this.
-                if (_known.TryGetValue(evt.Ppid, out var parent))
+                // Resolve the parent's comm: prefer the cache (parents are
+                // usually already known), but fall back to reading
+                // /proc/<ppid>/comm directly — the parent may have been
+                // spawned before we started and never be in _known.
+                // The engine matches Condition.ParentProcess against this.
+                string parentName;
+                if (_known.TryGetValue(evt.Ppid, out var parent) && !string.IsNullOrEmpty(parent.Name))
                 {
-                    evt = evt with { ParentName = parent.Name };
+                    parentName = parent.Name;
+                }
+                else
+                {
+                    parentName = ProcReader.ReadComm(evt.Ppid);
+                }
+
+                if (!string.IsNullOrEmpty(parentName))
+                {
+                    evt = evt with { ParentName = parentName };
                 }
 
                 _known[pid] = evt;
