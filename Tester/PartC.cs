@@ -8,6 +8,10 @@ namespace Tester;
 /// Part C: BehaviorEngine — pure matching, correlation, cooldown, allowlist.
 /// Each check gets a fresh engine so window/cooldown state never leaks between
 /// scenarios (the engine is the only stateful piece under test).
+///
+/// The rule set below mirrors the shipped sherrif.json rules (same names,
+/// severities, conditions) so the engine semantics are tested against the
+/// same shapes the product ships with.
 /// </summary>
 internal static class PartC
 {
@@ -60,23 +64,34 @@ internal static class PartC
                 new()
                 {
                     Name = "cron-child",
-                    Severity = Severity.Alert,
+                    Severity = Severity.Kill,
                     Window = TimeSpan.FromSeconds(30),
                     MinMatches = 1,
                     Conditions = new List<Condition>
                     {
-                        new() { Type = EventType.Process, ProcessName = "^bash$", ParentProcess = "^cron$" }
+                        new()
+                        {
+                            Type = EventType.Process,
+                            ProcessName = "^bash$|^sh$|^zsh$",
+                            ParentProcess = "^cron$",
+                            Path = "^/tmp/|^/var/tmp/|^/dev/shm/|^/home/[^/]+/|^/root/"
+                        }
                     }
                 },
                 new()
                 {
                     Name = "non-root-only",
-                    Severity = Severity.Alert,
+                    Severity = Severity.Kill,
                     Window = TimeSpan.FromSeconds(30),
                     MinMatches = 1,
                     Conditions = new List<Condition>
                     {
-                        new() { Type = EventType.Process, Uid = "1000" }
+                        new()
+                        {
+                            Type = EventType.File,
+                            Path = "^/etc/(sudoers|sudoers\\.d/|shadow|pam\\.d/|security/|ssh/sshd_config|ld\\.so\\.preload|ld\\.so\\.conf\\.d/|nsswitch\\.conf|hosts\\.deny|hosts\\.allow)|^/root/\\.ssh/"
+                        },
+                        new() { Type = EventType.Process, Uid = "^(?!0$)\\d+$" }
                     }
                 }
             }
@@ -137,27 +152,55 @@ internal static class PartC
             ctx.Check("allowlist: shell outside ignored paths fires", real.Count == 1 && real[0].RuleName == "shell-spawn");
         }
 
-        // C5: parent-process correlation.
-        // (A "bash" event also legitimately fires shell-spawn and, with uid=1000,
-        // non-root-only; the assertions are scoped to the cron-child rule under test.)
+        // C5: parent-process correlation — cron-child fires only for a shell
+        // spawned by cron AND running from a suspicious location.
         {
             var engine = new BehaviorEngine(EngineOptions());
-            var fromCron = engine.Process(new ProcessEvent(333, 44, "cron", "bash", "/bin/bash", "/tmp", 1000, "bash job.sh", t0), t0);
-            ctx.Check("parent: bash spawned by cron fires", fromCron.Any(a => a.RuleName == "cron-child"));
+            var fromCron = engine.Process(new ProcessEvent(333, 44, "cron", "bash", "/tmp/payload.sh", "/tmp", 1000, "bash /tmp/payload.sh", t0), t0);
+            ctx.Check("parent: cron-spawned shell from /tmp fires cron-child", fromCron.Any(a => a.RuleName == "cron-child"));
 
             var fromSshd = new BehaviorEngine(EngineOptions())
                 .Process(new ProcessEvent(334, 45, "sshd", "bash", "/bin/bash", "/home/u", 1000, "bash", t0), t0);
             ctx.Check("parent: bash spawned by sshd does not fire cron-child", fromSshd.All(a => a.RuleName != "cron-child"));
+
+            // Benign cron activity: a cron job running a system binary from
+            // /usr/bin is legitimate and must not be flagged.
+            var benignCron = new BehaviorEngine(EngineOptions())
+                .Process(new ProcessEvent(335, 44, "cron", "bash", "/bin/bash", "/var/spool/cron", 0, "bash /usr/local/bin/backup.sh", t0), t0);
+            ctx.Check("parent: benign cron job from /bin does not fire cron-child", benignCron.All(a => a.RuleName != "cron-child"));
         }
 
-        // C6: uid selector.
+        // C6: non-root-only — a non-root process writing a privilege-escalation
+        // path (sudoers) fires; the file event alone (no process) does not.
         {
             var engine = new BehaviorEngine(EngineOptions());
-            var root = engine.Process(new ProcessEvent(555, 1, "init", "probe", "/usr/bin/probe", "/", 0, "probe", t0), t0);
-            ctx.Check("uid: root event does not match uid=1000 rule", root.Count == 0);
+            var fileOnly = engine.Process(new FileEvent("/etc/sudoers", "MODIFY", 556, 1000), t0);
+            ctx.Check("priv-esc: file event alone does not fire (needs the process half)", fileOnly.All(a => a.RuleName != "non-root-only"));
 
-            var user = engine.Process(new ProcessEvent(556, 1, "init", "probe", "/usr/bin/probe", "/", 1000, "probe", t0.AddSeconds(1)), t0.AddSeconds(1));
-            ctx.Check("uid: uid=1000 event fires", user.Count == 1 && user[0].RuleName == "non-root-only");
+            var withProcess = engine.Process(new ProcessEvent(556, 1, "init", "probe", "/usr/bin/probe", "/", 1000, "probe", t0.AddSeconds(1)), t0.AddSeconds(1));
+            ctx.Check("priv-esc: non-root process + sudoers write fires non-root-only", withProcess.Any(a => a.RuleName == "non-root-only"));
+            ctx.Check("priv-esc: non-root-only has Kill severity", withProcess.Any(a => a.RuleName == "non-root-only" && a.Severity == Severity.Kill));
+        }
+
+        // C6b: non-root-only — root writing the same path is legitimate
+        // (package manager, sysadmin) and must not fire.
+        {
+            var engine = new BehaviorEngine(EngineOptions());
+            var rootFile = engine.Process(new FileEvent("/etc/sudoers", "MODIFY", 557, 0), t0);
+            ctx.Check("priv-esc: root file event alone does not fire", rootFile.All(a => a.RuleName != "non-root-only"));
+
+            var rootProc = engine.Process(new ProcessEvent(557, 1, "init", "apt", "/usr/bin/apt", "/", 0, "apt install sudo", t0.AddSeconds(1)), t0.AddSeconds(1));
+            ctx.Check("priv-esc: root process + sudoers write does not fire", rootProc.All(a => a.RuleName != "non-root-only"));
+        }
+
+        // C6c: non-root-only — a non-root process touching a NON-priv-esc path
+        // (e.g. its own config) must not fire: the rule is not a second
+        // tmp-dropper, it watches privilege-escalation paths specifically.
+        {
+            var engine = new BehaviorEngine(EngineOptions());
+            engine.Process(new FileEvent("/home/u/.bashrc", "MODIFY", 558, 1000), t0);
+            var benign = engine.Process(new ProcessEvent(558, 1, "init", "bash", "/bin/bash", "/home/u", 1000, "bash", t0.AddSeconds(1)), t0.AddSeconds(1));
+            ctx.Check("priv-esc: non-root process + benign path does not fire", benign.All(a => a.RuleName != "non-root-only"));
         }
 
         // C7: benign traffic matches nothing (the 'benign ssh session' scenario).

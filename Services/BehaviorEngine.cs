@@ -340,7 +340,7 @@ internal sealed class RuleState
     {
         ProcessEvent p => $"pid:{p.Pid}",
         NetEvent n => n.Pid is { } pid ? $"pid:{pid}" : $"net:{n.RemoteAddr}:{n.RemotePort}",
-        FileEvent f => $"path:{f.Path}",
+        FileEvent f => f.Pid is { } pid ? $"pid:{pid}" : $"path:{f.Path}",
         _ => "unknown"
     };
 

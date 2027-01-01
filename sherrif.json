@@ -63,13 +63,16 @@
     },
     {
       "name": "non-root-only",
-      "description": "A non-root process running from a suspicious path (potential privilege escalation or malware).",
+      "description": "A non-root process writing a privilege-escalation path (sudoers, shadow, PAM, ld.so.preload, sshd config, root's ssh keys) — the file event confirms the write, the process event confirms it was not root",
       "severity": "Kill",
       "conditions": [
         {
+          "type": "File",
+          "path": "^/etc/(sudoers|sudoers\\.d/|shadow|pam\\.d/|security/|ssh/sshd_config|ld\\.so\\.preload|ld\\.so\\.conf\\.d/|nsswitch\\.conf|hosts\\.deny|hosts\\.allow)|^/root/\\.ssh/"
+        },
+        {
           "type": "Process",
-          "uid": "^(?!0$)\\d+$",
-          "path": "^/tmp/|^/var/tmp/"
+          "uid": "^(?!0$)\\d+$"
         }
       ],
       "window": "00:00:30",
@@ -77,13 +80,18 @@
     },
     {
       "name": "fetcher-exfil",
-      "description": "curl or wget used with suspicious flags (data exfiltration)",
+      "description": "curl or wget uploading sensitive local data (credentials, keys, /etc/passwd, databases) to a remote endpoint — data exfiltration",
       "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
           "processName": "^(curl|wget)$",
-          "args": ".*-X.*POST.*|.*@.*\\.com.*|.*-d.*|.*-F.*"
+          "args": "(--data|--data-.*|-d\\s|\\s-d\\s|--form|-F\\s|\\s-F\\s|@/).*"
+        },
+        {
+          "type": "Process",
+          "processName": "^(curl|wget)$",
+          "args": "(/etc/passwd|/etc/shadow|/etc/sudoers|/etc/ssh/|\\.ssh/|id_rsa|id_ed25519|\\.pem|\\.key|credentials|\\.env|\\.db|\\.sqlite|/root/|/home/[^/]+/\\.bash_history|/var/backups/|/etc/ssl/|\\.kdb|\\.pgpass|\\.my\\.cnf|authorized_keys|known_hosts|/etc/hosts|/etc/resolv\\.conf|/etc/ld\\.so\\.preload|/etc/pam\\.d/|/etc/security/|shadow-|passwd-)"
         }
       ],
       "ignorePaths": [
@@ -130,16 +138,14 @@
     },
     {
       "name": "cron-child",
-      "description": "A bash process spawned by cron with suspicious characteristics (malicious persistence attempt).",
+      "description": "A shell spawned by cron executing a payload from a world-writable or user-writable location (/tmp, /var/tmp, /dev/shm, /home, /root) — a true persistence attempt, not a benign cron job",
       "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
           "processName": "^bash$|^sh$|^zsh$",
           "parentProcess": "^cron$",
-          "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/opt$|^/opt/.*|^/usr/local/bin$|^/usr/local/bin/.*|^/root$|^/root/.*|^/home/.*$|^/bin$|^/bin/.*|^/usr/bin$",
-          "uid": "^(?!0$)\\d+$",
-          "args": ".*-c.*|.*-i.*|.*--rcfile.*|.*--norc.*|.*--login.*|.*-s.*|.*-p.*|.*-u.*|.*-x.*|.*-c.*\\$\\(.*\\).*|.*base64.*|.*eval.*|.*python.*|.*perl.*|.*ruby.*|.*node.*|.*php.*|.*\\$\\(.*\\).*|.*\\`.*\\`.*"
+          "path": "^/tmp/|^/var/tmp/|^/dev/shm/|^/home/[^/]+/|^/root/"
         }
       ],
       "window": "00:00:30",
