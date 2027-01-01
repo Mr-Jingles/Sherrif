@@ -5,9 +5,10 @@ using Sherrif.Services;
 
 namespace Tester;
 
+
 /// <summary>
-/// Part L: known-good programs — these should NOT trigger any rules.
-/// Tests the allowlist logic and ensures legitimate tools are not flagged.
+/// Part M: known malware patterns — these SHOULD trigger appropriate rules.
+/// Tests detection coverage against real-world attack behaviors.
 /// Rules are loaded from the shipped sherrif.json to verify the default config is sane.
 /// </summary>
 internal static class PartM
