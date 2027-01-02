@@ -44,7 +44,7 @@
   "rules": [
     {
       "name": "tmp-dropper",
-      "description": "A process from /tmp opening an outbound connection to a known C2 port",
+      "description": "A non-root process from /tmp opening an outbound connection to a known C2 port",
       "severity": "Kill",
       "conditions": [
         {
@@ -54,8 +54,8 @@
         },
         {
           "type": "Net",
-          "remotePort": "4444,5555,6666,7777,8888,9999,1337,31337,12345,1234,4443,8443,5000,8080,8888",
-          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost).*$"
+          "remotePort": "4444,6666,7777,8888,9999,31337,12345,4443,8443,8080",
+          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.|169\\.254\\.).*$"
         }
       ],
       "window": "00:00:10",
@@ -68,7 +68,7 @@
       "conditions": [
         {
           "type": "File",
-          "path": "^/etc/(sudoers|sudoers\\.d/|shadow|pam\\.d/|security/|ssh/sshd_config|ld\\.so\\.preload|ld\\.so\\.conf\\.d/|nsswitch\\.conf|hosts\\.deny|hosts\\.allow)|^/root/\\.ssh/"
+          "path": "^/etc/(sudoers|sudoers\\.d/|shadow|pam\\.d/|security/|ssh/sshd_config|ld\\.so\\.preload|ld\\.so\\.conf\\.d/|nsswitch\\.conf|hosts\\.deny|hosts\\.allow|passwd)|^/root/\\.ssh/"
         },
         {
           "type": "Process",
@@ -86,7 +86,7 @@
         {
           "type": "Process",
           "processName": "^(curl|wget)$",
-          "args": "(--data|--data-.*|-d\\s|\\s-d\\s|--form|-F\\s|\\s-F\\s|@/).*"
+          "args": "(--data|--data-.*|-d\\s|\\s-d\\s|--form|-F\\s|\\s-F\\s|@\\s*/(etc|root|home)/).*"
         },
         {
           "type": "Process",
@@ -94,33 +94,22 @@
           "args": "(/etc/passwd|/etc/shadow|/etc/sudoers|/etc/ssh/|\\.ssh/|id_rsa|id_ed25519|\\.pem|\\.key|credentials|\\.env|\\.db|\\.sqlite|/root/|/home/[^/]+/\\.bash_history|/var/backups/|/etc/ssl/|\\.kdb|\\.pgpass|\\.my\\.cnf|authorized_keys|known_hosts|/etc/hosts|/etc/resolv\\.conf|/etc/ld\\.so\\.preload|/etc/pam\\.d/|/etc/security/|shadow-|passwd-)"
         }
       ],
-      "ignorePaths": [
-        "^/home/.*$"
-      ],
       "window": "00:00:30",
       "minMatches": 1
     },
     {
       "name": "shell-spawn",
-      "description": "A shell or scripting interpreter spawned from a suspicious path (reverse shell, payload execution, etc.)",
+      "description": "A shell or scripting interpreter spawned from a world-writable or user-writable path (/tmp, /var/tmp, /dev/shm) — reverse shell, payload execution, etc.",
       "severity": "Kill",
       "conditions": [
         {
           "type": "Process",
-          "processName": "^(sh|bash|zsh|python|python3|perl|ruby|node|nodejs|php|php-cli|java|nc|ncat|socat|ncat[0-9]{0,3})$",
-          "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/opt/|^/usr/local/bin/"
+          "processName": "^(sh|bash|zsh|python|python3|perl|ruby|node|nodejs|php|php-cli|java|nc|ncat|socat)$",
+          "path": "^/tmp$|^/tmp/.*|^/var/tmp$|^/var/tmp/.*|^/dev/shm$|^/dev/shm/.*"
         }
       ],
       "window": "00:00:30",
-      "minMatches": 1,
-      "ignorePaths": [
-        "^/bin/$",
-        "^/usr/bin/$",
-        "^/usr/local/bin/$",
-        "^/opt/java/bin/java$",
-        "^/opt/openjdk.*/$",
-        "^/usr/local/bin/bash$"
-      ]
+      "minMatches": 1
     },
     {
       "name": "beacon",
@@ -129,8 +118,8 @@
       "conditions": [
         {
           "type": "Net",
-          "remotePort": "4444,5555,6666,7777,8888,9999,1337,31337,12345,1234,4443,8443,5000,8080,8888",
-          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost).*$"
+          "remotePort": "4444,6666,7777,8888,9999,31337,12345,4443,8443,8080",
+          "remoteIp": "^(?!127\\.0\\.0\\.1|localhost|10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.|169\\.254\\.).*$"
         }
       ],
       "window": "00:05:00",
@@ -158,7 +147,7 @@
       "conditions": [
         {
           "type": "File",
-          "path": "^/etc/cron(tab)?(.)?(d)?(/d)?(/[^/]+)?$"
+          "path": "^/etc/cron$|^/etc/crontab$|^/etc/cron\\.(daily|hourly|weekly|monthly)/|^/etc/cron\\.d/|^/var/spool/cron/"
         },
         {
           "type": "File",
@@ -170,7 +159,7 @@
     },
     {
       "name": "outbound-from-quarantine",
-      "description": "A quarantined process opening ANY outbound connection (post-kill verification).",
+      "description": "A process still running from the quarantine directory opening ANY outbound connection (post-quarantine verification).",
       "severity": "NetBlock",
       "conditions": [
         {
@@ -185,6 +174,72 @@
         }
       ],
       "window": "00:01:00",
+      "minMatches": 1
+    },
+    {
+      "name": "webshell",
+      "description": "A web server (apache/nginx/httpd/php-fpm) spawning a shell or scripting interpreter — classic webshell execution.",
+      "severity": "Kill",
+      "conditions": [
+        {
+          "type": "Process",
+          "parentProcess": "^(apache2|apache|httpd|nginx|php-fpm|php|lighttpd|caddy)$",
+          "processName": "^(sh|bash|zsh|python|python3|perl|ruby|node|nodejs)$"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
+    },
+    {
+      "name": "log-tamper",
+      "description": "A non-root process modifying a file under /var/log/ — log tampering (anti-forensics).",
+      "severity": "Kill",
+      "conditions": [
+        {
+          "type": "File",
+          "path": "^/var/log/",
+          "uid": "^(?!0$)\\d+$"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
+    },
+    {
+      "name": "ssh-key-inject",
+      "description": "A non-root process writing to a user's SSH authorized_keys or private key — backdoor persistence.",
+      "severity": "Kill",
+      "conditions": [
+        {
+          "type": "File",
+          "path": "/home/[^/]+/\\.ssh/(authorized_keys|id_rsa|id_ed25519|id_ecdsa|id_dsa)$",
+          "uid": "^(?!0$)\\d+$"
+        }
+      ],
+      "window": "00:00:30",
+      "minMatches": 1
+    },
+    {
+      "name": "rootkit-install",
+      "description": "A root process writing to a system library path or ld.so.preload (excluding package managers) — rootkit / library injection.",
+      "severity": "Kill",
+      "conditions": [
+        {
+          "type": "File",
+          "path": "^/lib/|^/usr/lib/|^/etc/ld\\.so\\.preload$",
+          "uid": "^0$"
+        }
+      ],
+      "ignorePaths": [
+        "^/var/lib/apt/",
+        "^/var/lib/dnf/",
+        "^/var/lib/pacman/",
+        "^/var/lib/apk/",
+        "^/usr/lib/apt/",
+        "^/usr/lib/dnf/",
+        "^/usr/lib/rpm/",
+        "^/usr/lib/dpkg/"
+      ],
+      "window": "00:00:30",
       "minMatches": 1
     }
   ]
