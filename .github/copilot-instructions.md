@@ -26,6 +26,7 @@ A small, single-binary .NET 10 behavior-based anti-malware service for Linux: it
 - **No reflection.** Keep JSON deserialization on the source-generated `SherrifJsonContext`; avoid `Type.GetType`, dynamic proxies, `Activator.CreateInstance` on open generics, and any API that relies on reflection over types the trimmer can't see.
 - **libc-only native surface.** P/Invoke goes through `LinuxSyscalls` using the source-generated `[LibraryImport]` attribute (trim-safe, AOT-safe). The only native dependencies are `libc` (always present), `mv`/`chmod` (quarantine), and `iptables`/`ip6tables` (netblock). No bundled native libraries.
 - **Per-target correlation.** The `BehaviorEngine` window and cooldown are keyed per target. Do not "simplify" this into a single shared window — that would let a multi-condition rule fire by mixing events from unrelated processes (a real bug the Tester guards against).
+- **No Alert rules in shipped sherrif.json** The rules that ship with the program should all be actionable not log generating. The Alert state is there for sysadmins (the end user) to be able to downgrade rule sor make their own alerts.
 
 ## Already implemented (no work needed here)
 

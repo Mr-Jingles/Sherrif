@@ -220,24 +220,18 @@
     },
     {
       "name": "rootkit-install",
-      "description": "A root process writing to a system library path or ld.so.preload (excluding package managers) — rootkit / library injection.",
+      "description": "A root process (that is not a package manager) writing to a system library path or ld.so.preload — rootkit / library injection.",
       "severity": "Kill",
       "conditions": [
         {
           "type": "File",
           "path": "^/lib/|^/usr/lib/|^/etc/ld\\.so\\.preload$",
           "uid": "^0$"
+        },
+        {
+          "type": "Process",
+          "processName": "^(?!apt|apt-get|aptitude|dpkg|yum|dnf|rpm|pacman|apk|zypper|emerge|swupd|snapd|flatpak|ldconfig)$"
         }
-      ],
-      "ignorePaths": [
-        "^/var/lib/apt/",
-        "^/var/lib/dnf/",
-        "^/var/lib/pacman/",
-        "^/var/lib/apk/",
-        "^/usr/lib/apt/",
-        "^/usr/lib/dnf/",
-        "^/usr/lib/rpm/",
-        "^/usr/lib/dpkg/"
       ],
       "window": "00:00:30",
       "minMatches": 1
